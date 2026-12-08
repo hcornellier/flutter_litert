@@ -23,6 +23,9 @@ dependencies:
   quiver: ^3.2.2
   ffi: ^2.2.0
   web: ^1.1.1
+  # PROOF OF CONCEPT (doc/poc_litert_core.md): backs the opt-in
+  # package:flutter_litert/litert_core.dart CPU backend.
+  litert: ^0.1.4
 
 dev_dependencies:
   ffigen: ^10.0.0
