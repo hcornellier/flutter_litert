@@ -18,6 +18,54 @@ inputs:
 runs:
   using: composite
   steps:
+    # flutter-action's setup script extracts the Flutter SDK on Windows with
+    # `unzip -q -o <archive> -d <directory>` in Git Bash. The windows-2022
+    # image 20261207.389 and the windows-2025 image of the same week have no
+    # unzip on that PATH (actions/runner-images#15504,
+    # subosito/flutter-action#408): setup failed with "unzip: command not
+    # found" on every job that got such an image, both tries. Where unzip is
+    # missing, this puts a stand-in on the PATH that extracts with 7-Zip,
+    # which every Windows image has, or with Windows' own tar. It does nothing
+    # on an image that has unzip, and can go once the images or flutter-action
+    # are fixed.
+    - name: Provide unzip where the Windows image has none
+      if: runner.os == 'Windows'
+      shell: bash
+      run: |
+        if command -v unzip > /dev/null; then
+          exit 0
+        fi
+        echo "::warning::this runner image has no unzip; using a stand-in for flutter-action"
+        dir="$RUNNER_TEMP/unzip-stand-in"
+        mkdir -p "$dir"
+        cat > "$dir/unzip" <<'EOF'
+        #!/usr/bin/env bash
+        # unzip [-q] [-o] <archive> [-d <directory>]
+        set -eu
+        archive=
+        directory=.
+        while [ $# -gt 0 ]; do
+          case "$1" in
+            -q | -o) ;;
+            -d) directory=$2; shift ;;
+            -*) echo "unzip stand-in: unsupported option $1" >&2; exit 2 ;;
+            *) archive=$1 ;;
+          esac
+          shift
+        done
+        [ -n "$archive" ] || { echo "unzip stand-in: no archive" >&2; exit 2; }
+        mkdir -p "$directory"
+        # Windows programs: give them Windows paths.
+        archive=$(cygpath -w "$archive")
+        directory=$(cygpath -w "$directory")
+        if command -v 7z > /dev/null; then
+          7z x -y -bso0 -bsp0 "-o$directory" "$archive"
+        else
+          "$SYSTEMROOT/System32/tar.exe" -xf "$archive" -C "$directory"
+        fi
+        EOF
+        chmod +x "$dir/unzip"
+        cygpath -w "$dir" >> "$GITHUB_PATH"
     # The cache keys and paths flutter-action would use; installs nothing.
     # Should this fail, the setup below downloads the SDK.
     - id: keys
