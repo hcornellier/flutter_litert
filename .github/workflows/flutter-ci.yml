@@ -351,6 +351,22 @@ jobs:
           test/util/yuv_conversion_test.dart
           test/util/cover_fit_transform_test.dart
 
+      # The model loading libraries (lib/model_loading.dart and its command)
+      # are Dart only, with no native library. Their file cache renames files
+      # and builds paths, and their command edits pubspec.yaml, which is
+      # worth checking on Windows as well as on macOS and Linux, where the
+      # whole of test/ runs.
+      - name: Run model loading tests
+        run: >
+          flutter test
+          test/model_loading/model_cache_io_test.dart
+          test/model_loading/model_cli_test.dart
+          test/model_loading/model_core_additions_test.dart
+          test/model_loading/model_errors_test.dart
+          test/model_loading/model_loading_purity_test.dart
+          test/model_loading/model_provider_test.dart
+          test/model_loading/model_usage_scanner_test.dart
+
       # Builds the example app and runs real CompiledModel inference inside
       # it, configuring windows/CMakeLists.txt in CI and proving the production
       # load path end to end: CMake bundles
@@ -476,6 +492,8 @@ jobs:
       # camera_frame_rpc_test is deliberately excluded: TransferableTypedData
       # is native-only, so transferableBytes passes bytes through unchanged on
       # web and the round-trip assertions do not apply.
+      # The model loading tests run here as well: on the web the loader caches
+      # in Cache Storage and downloads with fetch.
       - name: Run web unit tests in headless Chrome
         run: >-
           flutter test --platform chrome
@@ -489,6 +507,11 @@ jobs:
           test/util/camera_frame_test.dart
           test/util/yuv_conversion_test.dart
           test/util/cover_fit_transform_test.dart
+          test/model_loading/model_cache_web_test.dart
+          test/model_loading/model_core_additions_test.dart
+          test/model_loading/model_errors_test.dart
+          test/model_loading/model_provider_test.dart
+          test/model_loading/model_usage_scanner_test.dart
 
       - name: Install web example dependencies
         working-directory: example_web

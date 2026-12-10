@@ -64,6 +64,7 @@ It started as a fork of [`tflite_flutter`](https://pub.dev/packages/tflite_flutt
 - Custom ops. MediaPipe's `Convolution2DTransposeBias` is included on native platforms, and you can register your own. See [Custom ops](#custom-ops).
 - Isolate support. Background-thread inference via `IsolateInterpreter` on native platforms (web provides a compatibility wrapper).
 - Web support. Two interchangeable runtimes: `tflite-js` (CPU/WASM) and Google's LiteRT.js with an optional WebGPU path. See [Web support](#web-support).
+- Model loading for packages. A package that ships its models separately from its code gets bundling at build time, checked and cached downloads, and clear errors from one shared library. See [Model loading for packages](#model-loading-for-packages).
 
 ## Quick start
 
@@ -174,7 +175,7 @@ lines.
 ```yaml
 dependencies:
   # tflite_flutter: ^0.11.0
-  flutter_litert: ^4.1.0
+  flutter_litert: ^4.4.0
 ```
 
 **2. Change the import.**
@@ -1333,7 +1334,7 @@ Add [`flutter_litert_flex`](https://pub.dev/packages/flutter_litert_flex) to you
 
 ```yaml
 dependencies:
-  flutter_litert: ^4.1.0
+  flutter_litert: ^4.4.0
   flutter_litert_flex: ^2.1.0
 ```
 
@@ -1942,6 +1943,230 @@ Each exposes two levels: a one-call `...FromCameraImage` that performs packing,
 colour conversion, rotation, and downscale inside its detection isolate, and a
 lower-level `...FromCameraFrame` that takes a `CameraFrame` you built yourself,
 for when you want to control rotation or share one frame across detectors.
+
+## Model loading for packages
+
+`package:flutter_litert/model_loading.dart` is for packages built on
+flutter_litert whose models are too large to publish with their code. The
+package keeps a manifest of its model files (name, size, SHA-256 and hosts),
+and its apps choose where the files come from:
+
+| Mode | What the app does | At run time |
+|---|---|---|
+| Bundled, chosen for you (the default) | `dart run <package>:download_models` before the build | The files are app assets. No network. |
+| Bundled, chosen by you | `download_models --models a,b` or `--all` | The same. |
+| Downloaded | Nothing before the build | Each file is downloaded on first use, checked and cached. |
+| Mixed | Bundles some files | Bundled files first, the others downloaded, or excluded. |
+| Custom | Supplies a function | The app's own storage, server or authentication. |
+
+These libraries are not exported by `package:flutter_litert/flutter_litert.dart`.
+An app normally never imports them: it uses the models class of the package
+it depends on.
+
+### What a package adds
+
+Three small files. A package with many models generates them; this is all
+they contain.
+
+A manifest, in pure Dart, so that both the app and the command can import it:
+
+```dart
+// lib/src/my_detection_model_manifest.dart
+import 'package:flutter_litert/model_loading_manifest.dart';
+
+const _releases = ModelHost(
+  id: 'releases',
+  label: 'Releases',
+  base: 'https://example.com/my_detection/models-v1',
+);
+
+const ModelManifest myDetectionModelManifest = ModelManifest(
+  package: 'my_detection',
+  modelsClass: 'MyModels',
+  bundledDirectory: 'assets/my_detection/models',
+  files: [
+    ModelFile(
+      name: 'detector.tflite',
+      sizeBytes: 1048576,
+      sha256: '<64 hex digits>',
+      description: 'Finds the objects.',
+      package: 'my_detection',
+      version: 'models-v1',
+      nativeHosts: [_releases],
+      webHosts: [_releases],
+    ),
+  ],
+  usage: ModelUsage(triggers: ['MyDetector'], baseFiles: ['detector.tflite']),
+);
+```
+
+A models class and an exception type:
+
+```dart
+// lib/src/my_models.dart
+import 'package:flutter/foundation.dart';
+import 'package:flutter_litert/model_loading.dart';
+
+import 'my_detection_model_manifest.dart';
+
+class MyModelException extends ModelException {
+  const MyModelException({
+    required super.reason,
+    required super.file,
+    required super.message,
+    super.attempts,
+  });
+}
+
+class MyModels extends ModelProvider {
+  MyModels.bundled({super.directory, super.bundle})
+    : super.bundled(myDetectionModelManifest);
+
+  MyModels.download({
+    super.hosts,
+    super.allowedModels,
+    super.cacheDirectory,
+    super.attemptsPerHost,
+    super.timeout,
+    super.httpClient,
+  }) : super.download(myDetectionModelManifest);
+
+  MyModels.bundledThenDownload({
+    super.directory,
+    super.bundle,
+    super.hosts,
+    super.allowedModels,
+    super.cacheDirectory,
+    super.attemptsPerHost,
+    super.timeout,
+    super.httpClient,
+  }) : super.bundledThenDownload(myDetectionModelManifest);
+
+  MyModels.custom(Future<Uint8List> Function(String file) load)
+    : super.custom(myDetectionModelManifest, load);
+
+  @override
+  @protected
+  MyModelException createException({
+    required ModelErrorReason reason,
+    required String file,
+    required List<ModelAttempt> attempts,
+    required String message,
+  }) => MyModelException(
+    reason: reason,
+    file: file,
+    attempts: attempts,
+    message: message,
+  );
+}
+```
+
+And the command, `bin/download_models.dart`:
+
+```dart
+import 'dart:io';
+
+import 'package:flutter_litert/model_loading_cli.dart';
+import 'package:my_detection/src/my_detection_model_manifest.dart';
+
+Future<void> main(List<String> arguments) async {
+  exitCode = await runModelCli(arguments, myDetectionModelManifest);
+}
+```
+
+The package's detector then takes a `MyModels? models` parameter and calls
+`(models ?? MyModels.bundled()).load('detector.tflite')` for exactly the
+files its options need. [`example/model_loading_test_host`](example/model_loading_test_host)
+has a complete small package of this shape, with its tests.
+
+### What an app gets
+
+```dart
+// Bundled (the default). Before the build:
+//   dart run my_detection:download_models
+await detector.initialize();
+
+// Downloaded at run time, with progress.
+final models = MyModels.download();
+await models.download(
+  ['detector.tflite'],
+  onProgress: (progress) => print(progress.fraction),
+);
+await detector.initialize(models: models);
+
+// Bundled files first; only detector.tflite may be downloaded.
+await detector.initialize(
+  models: MyModels.bundledThenDownload(allowedModels: {'detector.tflite'}),
+);
+
+// The app's own loader.
+await detector.initialize(models: MyModels.custom((file) => myStore.read(file)));
+```
+
+- **Downloads.** The cached copy is used when its size and SHA-256 are
+  right. Otherwise each host is tried in order, `attemptsPerHost` times (3 by
+  default) with waits of 1 s, then 2 s. Network errors, timeouts, 408, 429,
+  5xx and wrong bytes are retried; a 403 or 404 moves to the next host at
+  once. Every byte is checked against the SHA-256 in the package's manifest,
+  so any mirror is safe to use. `hosts` replace the package's default hosts;
+  spread the defaults after your own to keep them as fallbacks. Concurrent
+  requests for one file share one download.
+- **Cache.** `<application support directory>/<package>/<version>/` on
+  Android, iOS, macOS, Windows and Linux (or `cacheDirectory`), and Cache
+  Storage on the web. `isAvailable`, `missing`, `remove` and `clearCache`
+  manage it.
+- **Errors.** A file that cannot be loaded throws the package's exception, a
+  `ModelException`. Its `reason` is a `ModelErrorReason` (`notBundled`,
+  `notAllowed`, `offline`, `timeout`, `notFound`, `httpError`,
+  `checksumMismatch`, `cacheWriteFailed`), `attempts` lists every attempt,
+  and `message` starts with one line about what happened at each host and
+  continues with the fix: the exact `download_models` command, the missing
+  permission, or the host to check.
+- **Platform setup for downloads.** Android release builds need
+  `<uses-permission android:name="android.permission.INTERNET"/>`. Sandboxed
+  macOS apps need the `com.apple.security.network.client` entitlement in
+  `DebugProfile.entitlements` and `Release.entitlements`. On the web every
+  host must send CORS headers. The bundled mode needs none of this.
+
+### The `download_models` command
+
+```sh
+dart run my_detection:download_models                  # what lib/ uses
+dart run my_detection:download_models --models a,b     # these files
+dart run my_detection:download_models --all
+dart run my_detection:download_models --list
+```
+
+Run it in the app's root folder. It writes the files to
+`assets/<package>/models/`, adds that folder to the app's `pubspec.yaml`
+unless `--no-pubspec` is given, skips files that are already there with the
+right SHA-256, and exits with a non-zero code when a file failed. Other
+flags: `--out <dir>`, `--host <url>` (repeatable, tried in order), `--force`.
+
+With no flags it scans the app's `lib/**/*.dart` for the uses the manifest's
+`ModelUsage` lists: the detector class (`triggers`), named arguments that
+choose a model (`options`, for a bool or an enum parameter, optionally only
+when another option has a given value: `enabledBy` and `enabledValues`), and
+other identifiers (`tokens`). It bundles the files those uses need and prints
+one line per decision. The scan reads tokens, not types, and it is
+conservative: a value it cannot read as a constant takes every file that
+option could need.
+
+### Notes for package authors
+
+- A manifest imports only `model_loading_manifest.dart`, and
+  `bin/download_models.dart` only `model_loading_cli.dart`: `dart run` cannot
+  load Flutter libraries, and `model_loading.dart` imports Flutter.
+- `modelLoadingCoreVersion` is the version of this core. Generated code can
+  assert `isModelLoadingCoreCompatible(major: 3, minor: 1)` so that an app
+  that resolves an older flutter_litert fails with a clear message.
+- Providers and `rootBundle` do not cross isolates: load the bytes on the
+  calling isolate and send them.
+- These libraries add `crypto`, `http` and `path_provider` to flutter_litert's
+  dependencies.
+- A package that carries its own copy of this core ("core v3") moves to this
+  one without changing its public API:
+  [MIGRATING_MODEL_LOADING.md](MIGRATING_MODEL_LOADING.md).
 
 ## Platform support
 

@@ -1,4 +1,49 @@
-## Unreleased
+## 4.4.0
+
+Adds model loading libraries for packages that ship their models separately
+from their code, and GPU storage type and backend options to
+`CompiledModel`.
+
+### Model loading
+
+* **Three new libraries** for packages built on flutter_litert whose models
+  are too large to publish with their code. None is exported by
+  `package:flutter_litert/flutter_litert.dart`. See
+  [Model loading for packages](README.md#model-loading-for-packages).
+  * `package:flutter_litert/model_loading.dart`: `ModelProvider`, the base
+    class of a package's models class, with four modes. `bundled` reads the
+    app's assets and never uses the network; `download` downloads a file on
+    first use, checks its SHA-256 and caches it; `bundledThenDownload` uses
+    the bundled files and downloads the others; `custom` calls the app's own
+    loader. Downloads try an ordered list of hosts with retries and backoff
+    and report overall progress (`ModelDownloadProgress`). A file that
+    cannot be loaded throws a `ModelException` whose `ModelErrorReason`
+    says why (`notBundled`, `notAllowed`, `offline`, `timeout`, `notFound`,
+    `httpError`, `checksumMismatch` or `cacheWriteFailed`) and whose message
+    says how to fix it.
+  * `package:flutter_litert/model_loading_cli.dart`: `runModelCli`, the
+    `download_models` command a package exposes from its `bin/`. It bundles
+    model files into an app's assets at build time. With no flags it scans
+    the app's `lib/` for the package's API uses and bundles only the files
+    they need. It is pure Dart, so `dart run <package>:download_models`
+    works.
+  * `package:flutter_litert/model_loading_manifest.dart`: `ModelManifest`,
+    `ModelFile`, `ModelHost`, `ModelUsage` and `ModelOption`, which describe
+    a package's files, their hosts and which API uses need which file. Pure
+    Dart without `dart:io`, so one manifest serves the app and the command.
+* This is the model loading core that detection packages built on
+  flutter_litert each carried a copy of ("core v3"), moved here with the
+  same class names and signatures so that they can share one copy. It adds
+  two things: `ModelOption.enabledValues`, which makes an option depend on
+  an enum value of another option (before, only on a bool), and
+  `modelLoadingCoreVersion` with `isModelLoadingCoreCompatible`, which let
+  generated code check the core it runs on. A package that carries a copy
+  moves to this one without a change to its public API: see
+  [MIGRATING_MODEL_LOADING.md](MIGRATING_MODEL_LOADING.md).
+* **New dependencies**: `crypto`, `http` and `path_provider`. Only the model
+  loading libraries import them, so an app that does not use these
+  libraries compiles none of their Dart code. `path_provider` still adds
+  its platform packages to every app that depends on flutter_litert.
 
 ### CompiledModel
 

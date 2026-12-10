@@ -1,6 +1,9 @@
 # ModelStore: shared on-demand model delivery for flutter_litert plugins
 
-Status: DRAFT (design review, nothing implemented)
+Status: SUPERSEDED. flutter_litert 4.4.0 ships the model loading libraries
+(`package:flutter_litert/model_loading.dart`; see "Model loading for packages" in
+the README), which solve this problem with a different design. This plan is
+kept for its measurements and its reasoning.
 Date: 2026-07-13
 Owner: flutter_litert maintainers
 

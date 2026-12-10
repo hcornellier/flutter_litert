@@ -123,7 +123,14 @@
         "test/util/camera_frame_test.dart",
         "test/util/camera_frame_rpc_test.dart",
         "test/util/yuv_conversion_test.dart",
-        "test/util/cover_fit_transform_test.dart"
+        "test/util/cover_fit_transform_test.dart",
+        "test/model_loading/model_cache_io_test.dart",
+        "test/model_loading/model_cli_test.dart",
+        "test/model_loading/model_core_additions_test.dart",
+        "test/model_loading/model_errors_test.dart",
+        "test/model_loading/model_loading_purity_test.dart",
+        "test/model_loading/model_provider_test.dart",
+        "test/model_loading/model_usage_scanner_test.dart"
       ],
       "test_on": ["vm", "dart-vm", "windows"],
       "batch": true,
@@ -151,7 +158,12 @@
         "test/util/camera_frame_prepare_test.dart",
         "test/util/camera_frame_test.dart",
         "test/util/yuv_conversion_test.dart",
-        "test/util/cover_fit_transform_test.dart"
+        "test/util/cover_fit_transform_test.dart",
+        "test/model_loading/model_cache_web_test.dart",
+        "test/model_loading/model_core_additions_test.dart",
+        "test/model_loading/model_errors_test.dart",
+        "test/model_loading/model_provider_test.dart",
+        "test/model_loading/model_usage_scanner_test.dart"
       ],
       "test_on": ["browser", "chrome", "js", "blink"],
       "batch": true,
