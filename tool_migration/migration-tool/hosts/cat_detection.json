@@ -1,0 +1,27 @@
+{
+  "package": "cat_detection",
+  "repo": "hugocornellier/cat_detection",
+  "release_tag": "models-v1",
+  "hosts": [
+    {
+      "id": "github",
+      "label": "GitHub",
+      "native": "https://github.com/hugocornellier/cat_detection/releases/download/models-v1",
+      "web": "https://raw.githubusercontent.com/hugocornellier/cat_detection/models-v1/assets/models",
+      "files": "*",
+      "web_files": "in_git"
+    },
+    {
+      "id": "huggingface",
+      "label": "Hugging Face",
+      "native": "https://huggingface.co/hugocornellier/cat_detection-models/resolve/8a96878b9b7e00bb1aa7268f3081a63c9f8184e0",
+      "web": "https://huggingface.co/hugocornellier/cat_detection-models/resolve/8a96878b9b7e00bb1aa7268f3081a63c9f8184e0",
+      "files": [
+        "cat_face_landmarks_full.tflite",
+        "cat_face_localizer.tflite"
+      ],
+      "web_files": "*",
+      "note": "pinned commit 8a96878b9b7e00bb1aa7268f3081a63c9f8184e0 of https://huggingface.co/hugocornellier/cat_detection-models"
+    }
+  ]
+}

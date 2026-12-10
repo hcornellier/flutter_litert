@@ -1,0 +1,6 @@
+{
+  "pose_landmark_full.tflite": "Pose landmark model, full: 33 body keypoints, balanced.",
+  "pose_landmark_heavy.tflite": "Pose landmark model, heavy: 33 body keypoints, most accurate.",
+  "pose_landmark_lite.tflite": "Pose landmark model, lite: 33 body keypoints, fastest.",
+  "yolox_tiny_person_512_float32.tflite": "YOLOX-tiny person detector: finds people before pose landmarks."
+}

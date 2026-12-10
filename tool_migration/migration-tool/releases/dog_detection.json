@@ -1,0 +1,26 @@
+{
+  "LICENSE.md": {
+    "in_git": true,
+    "licence": "Package file, Apache-2.0",
+    "sha256": "14af88459274e5ff9791a9b83f6a2c1039a15da78c31f5ae675f503309c59d7b",
+    "size": 555
+  },
+  "dog_face_landmarks_full.tflite": {
+    "in_git": true,
+    "licence": "CC BY-NC 4.0, non-commercial only (trained on DogFLW by Martvel et al.; see NOTICE)",
+    "sha256": "4036cd3d332f75be99e267b414ab74e08d4c3a2d4e123d5df7db543b995dcaca",
+    "size": 11549008
+  },
+  "dog_face_localizer.tflite": {
+    "in_git": true,
+    "licence": "CC BY-NC 4.0, non-commercial only (trained on DogFLW by Martvel et al.; see NOTICE)",
+    "sha256": "bf13f179335cec6046f5f158e218d4f5ef577f04af2896dbe8afbddc1e814b9d",
+    "size": 17268364
+  },
+  "species_mapping.json": {
+    "in_git": true,
+    "licence": "Package file, Apache-2.0",
+    "sha256": "513b5b45ee356a29e6d40ad2a5fb12ac3b64fcfedc5f08c3898935087c3ec0b2",
+    "size": 20190
+  }
+}

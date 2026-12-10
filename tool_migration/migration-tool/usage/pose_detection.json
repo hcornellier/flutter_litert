@@ -1,0 +1,43 @@
+{
+  "triggers": [
+    "PoseDetector",
+    "PoseDetectorCore"
+  ],
+  "base_files": [
+    "yolox_tiny_person_512_float32.tflite"
+  ],
+  "options": [
+    {
+      "parameter": "landmarkModel",
+      "enum": "PoseLandmarkModel",
+      "default": "heavy",
+      "values": {
+        "lite": [
+          "pose_landmark_lite.tflite"
+        ],
+        "full": [
+          "pose_landmark_full.tflite"
+        ],
+        "heavy": [
+          "pose_landmark_heavy.tflite"
+        ]
+      }
+    }
+  ],
+  "tokens": {
+    "PoseLandmarkModel.lite": [
+      "pose_landmark_lite.tflite"
+    ],
+    "PoseLandmarkModel.full": [
+      "pose_landmark_full.tflite"
+    ],
+    "PoseLandmarkModel.heavy": [
+      "pose_landmark_heavy.tflite"
+    ],
+    "PoseLandmarkModel.values": [
+      "pose_landmark_lite.tflite",
+      "pose_landmark_full.tflite",
+      "pose_landmark_heavy.tflite"
+    ]
+  }
+}

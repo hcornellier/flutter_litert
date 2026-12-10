@@ -1,0 +1,102 @@
+{
+  "triggers": [
+    "FaceDetector"
+  ],
+  "base_files": [
+    "face_landmark.tflite",
+    "iris_landmark.tflite",
+    "face_blendshapes.tflite"
+  ],
+  "options": [
+    {
+      "parameter": "model",
+      "enum": "FaceDetectionModel",
+      "default": "backCamera",
+      "values": {
+        "frontCamera": [
+          "face_detection_front.tflite"
+        ],
+        "backCamera": [
+          "face_detection_back.tflite"
+        ],
+        "shortRange": [
+          "face_detection_short_range.tflite"
+        ],
+        "full": [
+          "face_detection_full_range.tflite"
+        ],
+        "fullSparse": [
+          "face_detection_full_range_sparse.tflite"
+        ]
+      }
+    }
+  ],
+  "tokens": {
+    "FaceDetectionModel.frontCamera": [
+      "face_detection_front.tflite"
+    ],
+    "FaceDetectionModel.backCamera": [
+      "face_detection_back.tflite"
+    ],
+    "FaceDetectionModel.shortRange": [
+      "face_detection_short_range.tflite"
+    ],
+    "FaceDetectionModel.full": [
+      "face_detection_full_range.tflite"
+    ],
+    "FaceDetectionModel.fullSparse": [
+      "face_detection_full_range_sparse.tflite"
+    ],
+    "FaceDetectionModel.values": [
+      "face_detection_front.tflite",
+      "face_detection_back.tflite",
+      "face_detection_short_range.tflite",
+      "face_detection_full_range.tflite",
+      "face_detection_full_range_sparse.tflite"
+    ],
+    "withSegmentation": [
+      "selfie_segmenter.tflite"
+    ],
+    "initializeSegmentation": [
+      "selfie_segmenter.tflite"
+    ],
+    "SegmentationWorker": [
+      "selfie_segmenter.tflite"
+    ],
+    "SelfieSegmentation": [
+      "selfie_segmenter.tflite"
+    ],
+    "SegmentationModel.general": [
+      "selfie_segmenter.tflite"
+    ],
+    "SegmentationModel.landscape": [
+      "selfie_segmenter_landscape.tflite"
+    ],
+    "SegmentationModel.multiclass": [
+      "selfie_multiclass.tflite"
+    ],
+    "SegmentationModel.values": [
+      "selfie_segmenter.tflite",
+      "selfie_segmenter_landscape.tflite",
+      "selfie_multiclass.tflite"
+    ],
+    "getFaceEmbedding": [
+      "intel0095_float32.tflite"
+    ],
+    "getFaceEmbeddings": [
+      "intel0095_float32.tflite"
+    ],
+    "getFaceEmbeddingFromFilepath": [
+      "intel0095_float32.tflite"
+    ],
+    "getFaceEmbeddingFromMat": [
+      "intel0095_float32.tflite"
+    ],
+    "getFaceEmbeddingFromMatBytes": [
+      "intel0095_float32.tflite"
+    ],
+    "FaceEmbedding": [
+      "intel0095_float32.tflite"
+    ]
+  }
+}

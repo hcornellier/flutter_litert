@@ -1,0 +1,26 @@
+{
+  "canned_gesture_classifier.tflite": {
+    "in_git": true,
+    "licence": "Google MediaPipe, Apache-2.0 (upstream MediaPipe; the repo has no model-specific licence note)",
+    "sha256": "62a87ded76da05155f6a59c8babb4c537c138c25138b29450fb030e207a5c0e9",
+    "size": 7773
+  },
+  "gesture_embedder.tflite": {
+    "in_git": true,
+    "licence": "Google MediaPipe, Apache-2.0 (upstream MediaPipe; the repo has no model-specific licence note)",
+    "sha256": "54abe78de1d1cd5e3cdaa0dab01db18e3ec7e09a76e7c3b5fa278572f7a60977",
+    "size": 546000
+  },
+  "hand_detection.tflite": {
+    "in_git": true,
+    "licence": "Google MediaPipe, Apache-2.0 (upstream MediaPipe; the repo has no model-specific licence note)",
+    "sha256": "1b14e9422c6ad006cde6581a46c8b90dd573c07ab7f3934b5589e7cea3f89a54",
+    "size": 2339846
+  },
+  "hand_landmark_full.tflite": {
+    "in_git": true,
+    "licence": "Google MediaPipe, Apache-2.0 (upstream MediaPipe; the repo has no model-specific licence note)",
+    "sha256": "11c272b891e1a99ab034208e23937a8008388cf11ed2a9d776ed3d01d0ba00e3",
+    "size": 5478917
+  }
+}

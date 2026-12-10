@@ -1,0 +1,4 @@
+{
+  "efficientdet_lite0.tflite": "EfficientDet-Lite0 object detector: fastest, 80 COCO classes.",
+  "efficientdet_lite2.tflite": "EfficientDet-Lite2 object detector: more accurate, 80 COCO classes."
+}

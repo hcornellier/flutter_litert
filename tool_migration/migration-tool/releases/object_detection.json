@@ -1,0 +1,20 @@
+{
+  "efficientdet_lite0.tflite": {
+    "in_git": true,
+    "licence": "Google MediaPipe, Apache-2.0 (byte-identical to Google's official float32 v1 build)",
+    "sha256": "40338edf5ec70d43e318b0a716a84d4564cd1802759a7a07170c7e43796dbf58",
+    "size": 13836895
+  },
+  "efficientdet_lite2.tflite": {
+    "in_git": true,
+    "licence": "Google MediaPipe, Apache-2.0 (byte-identical to Google's official float32 v1 build)",
+    "sha256": "ad2abbf2b4e10585e15176fd7b5ef03c28dda959ae26fc142549fdd1814db91d",
+    "size": 23096891
+  },
+  "labelmap.txt": {
+    "in_git": true,
+    "licence": "Package file, Apache-2.0 (COCO class names)",
+    "sha256": "f8803ef7900160c629d570848dfda4175e21667bf7b71f73f8ece4938c9f2bf2",
+    "size": 661
+  }
+}

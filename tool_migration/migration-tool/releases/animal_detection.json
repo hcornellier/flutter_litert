@@ -1,0 +1,38 @@
+{
+  "LICENSE.md": {
+    "in_git": true,
+    "licence": "Package file, Apache-2.0",
+    "sha256": "dd11391182c1d737b81daf43d875914da9c090a101d486a0eec09fed47c630ec",
+    "size": 947
+  },
+  "species_classifier_float16.tflite": {
+    "in_git": true,
+    "licence": "BSD-3-Clause (torchvision MobileNet_V3_Small ImageNet weights)",
+    "sha256": "89be99769318942995cbbaa51413e763dd3324965c2a63206d9a5aefad1911f2",
+    "size": 6314836
+  },
+  "species_mapping.json": {
+    "in_git": true,
+    "licence": "Package file, Apache-2.0",
+    "sha256": "f89fcbd331a4ab75b1870f2b0d5022c394c7030b8a4bb4ec7f364782c0b5ed75",
+    "size": 20855
+  },
+  "superanimal_hrnet_w32_float16.tflite": {
+    "in_git": true,
+    "licence": "SuperAnimal \"Modified MIT\" (Mathis Lab), academic non-commercial only, non-transferable (see NOTICE)",
+    "sha256": "e8ed9197e97a5969e3684e334ddd1d9c12bbe403d62b68b3ab6a7f746cffbf02",
+    "size": 57282128
+  },
+  "superanimal_rtmpose_s_float16.tflite": {
+    "in_git": true,
+    "licence": "SuperAnimal \"Modified MIT\" (Mathis Lab), academic non-commercial only, non-transferable (see NOTICE)",
+    "sha256": "e677fe25b16ab6d1c7db57d81aaaf40c483432eb7c0b22b4ae4cc99c995c1db1",
+    "size": 12205992
+  },
+  "superanimal_ssdlite_float16.tflite": {
+    "in_git": true,
+    "licence": "SuperAnimal \"Modified MIT\" (Mathis Lab), academic non-commercial only, non-transferable (see NOTICE)",
+    "sha256": "f2461d8b2abce44db267a91c4b0954b0a30eac01f225beccbd508dd1d9d1dc43",
+    "size": 4470924
+  }
+}

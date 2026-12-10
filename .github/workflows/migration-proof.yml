@@ -1,0 +1,546 @@
+name: migration proof (animal_detection on the flutter_litert core)
+
+# Throwaway, for this branch only. Each job clones animal_detection at its
+# reference commit, migrates it to the model loading core of this checkout of
+# flutter_litert (tool_migration/migrate_animal.py: regenerate the wrapper with
+# --core flutter_litert, delete the copied core, change one test import, point
+# pubspec.yaml at this checkout), then runs animal's own tests as animal's own
+# targeted workflow runs them.
+
+on:
+  push:
+    branches: ['ci/mlload-migration-proof*']
+
+defaults:
+  run:
+    shell: bash
+    working-directory: animal_detection
+
+jobs:
+  unit:
+    name: Unit tests VM + Chrome (${{ matrix.rep }})
+    if: ${{ !contains(github.event.head_commit.message, '[only') || contains(github.event.head_commit.message, '+unit+') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        rep: [1]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: flutter_litert
+          persist-credentials: false
+      - name: Clone animal_detection at the reference commit
+        working-directory: ${{ github.workspace }}
+        run: |
+          git clone https://github.com/hugocornellier/animal_detection animal_detection
+          git -C animal_detection checkout --detach 7e85ba9
+          git -C animal_detection log --oneline -1
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Migrate animal_detection to the flutter_litert core
+        working-directory: ${{ github.workspace }}
+        run: |
+          python=python3; command -v python3 > /dev/null || python=python
+          "$python" -B flutter_litert/tool_migration/migrate_animal.py animal_detection flutter_litert
+          test ! -e animal_detection/lib/src/model_loading/core
+          git -C animal_detection diff --stat -- lib | tail -3
+      - run: flutter pub get
+      - name: Format and analyze the migrated package
+        timeout-minutes: 10
+        run: |
+          dart format --output=none --set-exit-if-changed lib test bin
+          flutter analyze
+      - name: All unit tests (VM)
+        timeout-minutes: 15
+        run: flutter test
+      - name: Model loading unit tests (Chrome)
+        timeout-minutes: 15
+        run: >-
+          flutter test --platform chrome test/model_loading/
+          test/animal_detection_models_test.dart
+          test/model_usage_map_test.dart
+
+  web:
+    name: Model loading Web (${{ matrix.rep }})
+    if: ${{ !contains(github.event.head_commit.message, '[only') || contains(github.event.head_commit.message, '+web+') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        rep: [1]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: flutter_litert
+          persist-credentials: false
+      - name: Clone animal_detection at the reference commit
+        working-directory: ${{ github.workspace }}
+        run: |
+          git clone https://github.com/hugocornellier/animal_detection animal_detection
+          git -C animal_detection checkout --detach 7e85ba9
+          git -C animal_detection log --oneline -1
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Migrate animal_detection to the flutter_litert core
+        working-directory: ${{ github.workspace }}
+        run: |
+          python=python3; command -v python3 > /dev/null || python=python
+          "$python" -B flutter_litert/tool_migration/migrate_animal.py animal_detection flutter_litert
+          test ! -e animal_detection/lib/src/model_loading/core
+          git -C animal_detection diff --stat -- lib | tail -3
+      - run: flutter pub get
+      - name: Install web harness dependencies
+        working-directory: animal_detection/test_harness/model_loading_web
+        run: flutter pub get
+      - name: Bundle one model (--models)
+        working-directory: animal_detection/test_harness/model_loading_web
+        shell: bash
+        timeout-minutes: 10
+        run: |
+          dart run animal_detection:download_models --models superanimal_ssdlite_float16.tflite
+          test "$(ls assets/animal_detection/models/*.tflite)" = "assets/animal_detection/models/superanimal_ssdlite_float16.tflite"
+      - name: Run model loading web integration test (chromedriver)
+        working-directory: animal_detection/test_harness/model_loading_web
+        timeout-minutes: 20
+        run: |
+          "$CHROMEWEBDRIVER/chromedriver" --port=4444 &
+          flutter drive --profile \
+            --driver=test_driver/integration_test.dart \
+            --target=integration_test/model_loading_web_test.dart \
+            -d web-server --browser-name=chrome \
+            || { cat build/integration_response_data.json || true; exit 1; }
+
+  macos:
+    name: Model loading macOS (${{ matrix.rep }})
+    if: ${{ !contains(github.event.head_commit.message, '[only') || contains(github.event.head_commit.message, '+macos+') }}
+    runs-on: macos-15
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        rep: [1]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: flutter_litert
+          persist-credentials: false
+      - name: Clone animal_detection at the reference commit
+        working-directory: ${{ github.workspace }}
+        run: |
+          git clone https://github.com/hugocornellier/animal_detection animal_detection
+          git -C animal_detection checkout --detach 7e85ba9
+          git -C animal_detection log --oneline -1
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Migrate animal_detection to the flutter_litert core
+        working-directory: ${{ github.workspace }}
+        run: |
+          python=python3; command -v python3 > /dev/null || python=python
+          "$python" -B flutter_litert/tool_migration/migrate_animal.py animal_detection flutter_litert
+          test ! -e animal_detection/lib/src/model_loading/core
+          git -C animal_detection diff --stat -- lib | tail -3
+      - name: Disable Swift Package Manager
+        run: flutter config --no-enable-swift-package-manager
+      - name: Install example dependencies
+        run: flutter pub get
+        working-directory: animal_detection/example
+      # `dart run` first runs the dartcv4 native build hook (OpenCV), about 9
+      # minutes cold on macos-15; the command itself takes seconds. Cache it
+      # as the Linux and Windows jobs do.
+      - name: Read the resolved dartcv4 version
+        id: dartcv4
+        shell: bash
+        run: |
+          version=$(awk '/^  dartcv4:/{f=1} f && /version:/{gsub(/"/, "", $2); print $2; exit}' example/pubspec.lock)
+          test -n "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Cache opencv_dart native build
+        uses: actions/cache@v6
+        with:
+          path: animal_detection/example/.dart_tool/hooks_runner/shared
+          key: opencv-native-macos-dartcv4-${{ steps.dartcv4.outputs.version }}-${{ hashFiles('animal_detection/example/pubspec.yaml') }}
+          restore-keys: opencv-native-macos-dartcv4-${{ steps.dartcv4.outputs.version }}-
+      - name: Download models (mode A, auto)
+        working-directory: animal_detection/example
+        shell: bash
+        timeout-minutes: 30
+        run: |
+          dart run animal_detection:download_models
+          test "$(ls assets/animal_detection/models/*.tflite | wc -l)" -eq 4
+      - name: Model loading integration test
+        working-directory: animal_detection/example
+        timeout-minutes: 40
+        run: |
+          OUTPUT=$(flutter test integration_test/model_loading_integration_test.dart -d macos 2>&1) || true
+          echo "$OUTPUT"
+          if echo "$OUTPUT" | grep -q "Some tests failed" || ! echo "$OUTPUT" | grep -qE "tests passed"; then
+            echo "::error::model_loading_integration_test failed"
+            exit 1
+          fi
+
+  ios:
+    name: Model loading iOS (${{ matrix.rep }})
+    if: ${{ !contains(github.event.head_commit.message, '[only') || contains(github.event.head_commit.message, '+ios+') }}
+    runs-on: macos-15
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        rep: [1]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: flutter_litert
+          persist-credentials: false
+      - name: Clone animal_detection at the reference commit
+        working-directory: ${{ github.workspace }}
+        run: |
+          git clone https://github.com/hugocornellier/animal_detection animal_detection
+          git -C animal_detection checkout --detach 7e85ba9
+          git -C animal_detection log --oneline -1
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Migrate animal_detection to the flutter_litert core
+        working-directory: ${{ github.workspace }}
+        run: |
+          python=python3; command -v python3 > /dev/null || python=python
+          "$python" -B flutter_litert/tool_migration/migrate_animal.py animal_detection flutter_litert
+          test ! -e animal_detection/lib/src/model_loading/core
+          git -C animal_detection diff --stat -- lib | tail -3
+      - name: Select Xcode 16.4
+        run: |
+          sudo xcode-select -s /Applications/Xcode_16.4.app/Contents/Developer
+          test "$(xcodebuild -version | head -n 1)" = "Xcode 16.4"
+      - name: Disable Swift Package Manager
+        run: flutter config --no-enable-swift-package-manager
+      - name: Install example dependencies
+        run: flutter pub get
+        working-directory: animal_detection/example
+      # `dart run` first runs the dartcv4 native build hook (OpenCV), about 9
+      # minutes cold on macos-15; the command itself takes seconds. Cache it
+      # as the Linux and Windows jobs do.
+      - name: Read the resolved dartcv4 version
+        id: dartcv4
+        shell: bash
+        run: |
+          version=$(awk '/^  dartcv4:/{f=1} f && /version:/{gsub(/"/, "", $2); print $2; exit}' example/pubspec.lock)
+          test -n "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Cache opencv_dart native build
+        uses: actions/cache@v6
+        with:
+          path: animal_detection/example/.dart_tool/hooks_runner/shared
+          key: opencv-native-macos-dartcv4-${{ steps.dartcv4.outputs.version }}-${{ hashFiles('animal_detection/example/pubspec.yaml') }}
+          restore-keys: opencv-native-macos-dartcv4-${{ steps.dartcv4.outputs.version }}-
+      - name: Download models (mode A, auto)
+        working-directory: animal_detection/example
+        shell: bash
+        timeout-minutes: 30
+        run: |
+          dart run animal_detection:download_models
+          test "$(ls assets/animal_detection/models/*.tflite | wc -l)" -eq 4
+      - name: Boot iOS simulator
+        timeout-minutes: 15
+        run: |
+          UDID=$(xcrun simctl list devices available --json | python3 -c "
+          import json, sys
+          devices = json.load(sys.stdin)['devices']
+          iphones = [d for runtime in devices.values() for d in runtime if 'iPhone' in d['name']]
+          print(iphones[0]['udid'])
+          ")
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b
+          open -a Simulator --args -CurrentDeviceUDID "$UDID" || true
+          echo "SIMULATOR_UDID=$UDID" >> "$GITHUB_ENV"
+      # The same infra-retry loop as integration.yml: a launch or connection
+      # flake retries on a fresh simulator; a real test failure fails at once.
+      - name: Model loading integration test
+        working-directory: animal_detection/example
+        timeout-minutes: 90
+        run: |
+          set +e
+          attempt_timeout=2400
+          max=3
+          poll=5
+          test_file=model_loading_integration_test.dart
+          infra='(unable to start the app|could not build the application|failed to (install|launch|foreground)|error waiting for a debug connection|lost connection to device|no devices found|no supported devices|(^|[^0-9])0 tests? passed)'
+          ok=0
+          for attempt in $(seq 1 "$max"); do
+            log="$RUNNER_TEMP/ios-attempt-$attempt.log"
+            rm -f "$log"
+            echo "::group::iOS $test_file (attempt $attempt/$max)"
+            flutter test "integration_test/$test_file" -d "$SIMULATOR_UDID" --timeout 600s > "$log" 2>&1 &
+            pid=$!
+            verdict=""
+            elapsed=0
+            while [ "$elapsed" -lt "$attempt_timeout" ]; do
+              if grep -qaiE "$infra" "$log"; then verdict="infra"; break; fi
+              if grep -qaiE "([1-9][0-9]* tests? failed|some tests failed|passed, [1-9][0-9]* failed)" "$log"; then verdict="testfail"; break; fi
+              if grep -qaE "([1-9][0-9]* tests? passed|All tests passed)" "$log"; then verdict="pass"; break; fi
+              kill -0 "$pid" 2>/dev/null || { verdict="exited"; break; }
+              sleep "$poll"; elapsed=$((elapsed+poll))
+            done
+            kill -TERM "$pid" 2>/dev/null; sleep 30; kill -KILL "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
+            cat "$log"
+            echo "::endgroup::"
+            if grep -qaE "([1-9][0-9]* tests? passed|All tests passed)" "$log" && ! grep -qaiE "$infra|[1-9][0-9]* tests? failed|some tests failed|passed, [1-9][0-9]* failed" "$log"; then verdict="pass"; fi
+            if [ "$verdict" = "pass" ]; then echo "passed on attempt $attempt"; ok=1; break; fi
+            if [ "$verdict" = "testfail" ]; then echo "::error::iOS real test failure on attempt $attempt"; exit 1; fi
+            echo "::warning::iOS attempt $attempt flaked ($verdict); retrying with a fresh simulator"
+            xcrun simctl shutdown "$SIMULATOR_UDID" 2>/dev/null || true
+            xcrun simctl erase "$SIMULATOR_UDID" 2>/dev/null || true
+            xcrun simctl boot "$SIMULATOR_UDID" 2>/dev/null || true
+            xcrun simctl bootstatus "$SIMULATOR_UDID" -b
+          done
+          [ "$ok" -eq 1 ] || { echo "::error::iOS failed after $max attempts"; exit 1; }
+
+  android:
+    name: Model loading Android (${{ matrix.rep }})
+    if: ${{ !contains(github.event.head_commit.message, '[only') || contains(github.event.head_commit.message, '+android+') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        rep: [1]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: flutter_litert
+          persist-credentials: false
+      - name: Clone animal_detection at the reference commit
+        working-directory: ${{ github.workspace }}
+        run: |
+          git clone https://github.com/hugocornellier/animal_detection animal_detection
+          git -C animal_detection checkout --detach 7e85ba9
+          git -C animal_detection log --oneline -1
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Migrate animal_detection to the flutter_litert core
+        working-directory: ${{ github.workspace }}
+        run: |
+          python=python3; command -v python3 > /dev/null || python=python
+          "$python" -B flutter_litert/tool_migration/migrate_animal.py animal_detection flutter_litert
+          test ! -e animal_detection/lib/src/model_loading/core
+          git -C animal_detection diff --stat -- lib | tail -3
+      - name: Cache Gradle
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('animal_detection/example/android/**/*.gradle*') }}
+          restore-keys: gradle-${{ runner.os }}-
+      - name: Install example dependencies
+        run: flutter pub get
+        working-directory: animal_detection/example
+      - name: Download models (mode A, auto)
+        working-directory: animal_detection/example
+        shell: bash
+        timeout-minutes: 10
+        run: |
+          dart run animal_detection:download_models
+          test "$(ls assets/animal_detection/models/*.tflite | wc -l)" -eq 4
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      # A corrupt NDK download ("Error reading Zip content") fails the Gradle
+      # build inside the emulator step. Install the NDK first with sdkmanager,
+      # 3 tries, purging a broken download between them: flutter_litert's
+      # scripts/android_sdk_packages.sh. The NDK version is the Flutter SDK's
+      # default (example/android/app/build.gradle.kts uses flutter.ndkVersion).
+      # Not a pre-build of the APK: that let the test start about 45 s after
+      # boot, and 4 of 10 jobs then froze mid-suite (no Dart timeout fired);
+      # with the APK built inside the emulator step, 19 of 19 ran clean.
+      - name: Install the Android NDK (3 tries)
+        timeout-minutes: 20
+        shell: bash
+        run: |
+          set -u
+          ndk=$(sed -n 's/.*val ndkVersion: String = "\(.*\)".*/\1/p' "$FLUTTER_ROOT/packages/flutter_tools/gradle/src/main/kotlin/FlutterExtension.kt")
+          test -n "$ndk"
+          package="ndk;$ndk"
+          sdk=$ANDROID_HOME
+          sdkmanager="$sdk/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$sdkmanager" --licenses > /dev/null || true
+          dir="$sdk/ndk/$ndk"
+          try=1
+          until "$sdkmanager" --install "$package" --channel=0 > /dev/null && [ -e "$dir/package.xml" ]; do
+            if [ "$try" -ge 3 ]; then
+              echo "::error::the Android SDK package $package could not be downloaded in $try tries"
+              exit 1
+            fi
+            echo "::warning::the download of the Android SDK package $package broke off (try $try), downloading it again"
+            rm -rf "$dir" "$sdk"/.temp
+            try=$((try + 1))
+            sleep 10
+          done
+          echo "Android SDK package $package is installed"
+      - name: Model loading integration test (emulator)
+        timeout-minutes: 60
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
+          disable-animations: true
+          working-directory: animal_detection/example
+          script: flutter test integration_test/model_loading_integration_test.dart -d emulator-5554
+
+  linux:
+    name: Model loading Linux (${{ matrix.rep }})
+    if: ${{ !contains(github.event.head_commit.message, '[only') || contains(github.event.head_commit.message, '+linux+') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        rep: [1]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: flutter_litert
+          persist-credentials: false
+      - name: Clone animal_detection at the reference commit
+        working-directory: ${{ github.workspace }}
+        run: |
+          git clone https://github.com/hugocornellier/animal_detection animal_detection
+          git -C animal_detection checkout --detach 7e85ba9
+          git -C animal_detection log --oneline -1
+      - name: Install Linux dependencies
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y ninja-build libgtk-3-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev xvfb
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Migrate animal_detection to the flutter_litert core
+        working-directory: ${{ github.workspace }}
+        run: |
+          python=python3; command -v python3 > /dev/null || python=python
+          "$python" -B flutter_litert/tool_migration/migrate_animal.py animal_detection flutter_litert
+          test ! -e animal_detection/lib/src/model_loading/core
+          git -C animal_detection diff --stat -- lib | tail -3
+      - name: Install example dependencies
+        run: flutter pub get
+        working-directory: animal_detection/example
+      - name: Read the resolved dartcv4 version
+        id: dartcv4
+        shell: bash
+        run: |
+          version=$(awk '/^  dartcv4:/{f=1} f && /version:/{gsub(/"/, "", $2); print $2; exit}' example/pubspec.lock)
+          test -n "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Cache opencv_dart native build
+        uses: actions/cache@v6
+        with:
+          path: animal_detection/example/.dart_tool/hooks_runner/shared
+          key: opencv-native-linux-dartcv4-${{ steps.dartcv4.outputs.version }}-${{ hashFiles('animal_detection/example/pubspec.yaml') }}
+          restore-keys: opencv-native-linux-dartcv4-${{ steps.dartcv4.outputs.version }}-
+      - name: Download models (mode A, auto)
+        working-directory: animal_detection/example
+        shell: bash
+        timeout-minutes: 10
+        run: |
+          dart run animal_detection:download_models
+          test "$(ls assets/animal_detection/models/*.tflite | wc -l)" -eq 4
+      - name: Model loading integration test
+        working-directory: animal_detection/example
+        timeout-minutes: 40
+        run: |
+          OUTPUT=$(xvfb-run flutter test integration_test/model_loading_integration_test.dart -d linux 2>&1) || true
+          echo "$OUTPUT"
+          if echo "$OUTPUT" | grep -q "Some tests failed" || ! echo "$OUTPUT" | grep -qE "tests passed"; then
+            echo "::error::model_loading_integration_test failed"
+            exit 1
+          fi
+
+  windows:
+    name: Model loading Windows (${{ matrix.rep }})
+    if: ${{ !contains(github.event.head_commit.message, '[only') || contains(github.event.head_commit.message, '+windows+') }}
+    runs-on: windows-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        rep: [1]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: flutter_litert
+          persist-credentials: false
+      - name: Clone animal_detection at the reference commit
+        working-directory: ${{ github.workspace }}
+        run: |
+          git clone https://github.com/hugocornellier/animal_detection animal_detection
+          git -C animal_detection checkout --detach 7e85ba9
+          git -C animal_detection log --oneline -1
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Migrate animal_detection to the flutter_litert core
+        working-directory: ${{ github.workspace }}
+        run: |
+          python=python3; command -v python3 > /dev/null || python=python
+          "$python" -B flutter_litert/tool_migration/migrate_animal.py animal_detection flutter_litert
+          test ! -e animal_detection/lib/src/model_loading/core
+          git -C animal_detection diff --stat -- lib | tail -3
+      - name: Install example dependencies
+        run: flutter pub get
+        working-directory: animal_detection/example
+      - name: Read the resolved dartcv4 version
+        id: dartcv4
+        shell: bash
+        run: |
+          version=$(awk '/^  dartcv4:/{f=1} f && /version:/{gsub(/"/, "", $2); print $2; exit}' example/pubspec.lock)
+          test -n "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Cache opencv_dart native build
+        uses: actions/cache@v6
+        with:
+          path: animal_detection/example/.dart_tool/hooks_runner/shared
+          key: opencv-native-windows-dartcv4-${{ steps.dartcv4.outputs.version }}-${{ hashFiles('animal_detection/example/pubspec.yaml') }}
+          restore-keys: opencv-native-windows-dartcv4-${{ steps.dartcv4.outputs.version }}-
+      - name: Download models (mode A, auto)
+        working-directory: animal_detection/example
+        shell: bash
+        timeout-minutes: 10
+        run: |
+          dart run animal_detection:download_models
+          test "$(ls assets/animal_detection/models/*.tflite | wc -l)" -eq 4
+      - name: Model loading integration test
+        working-directory: animal_detection/example
+        shell: bash
+        timeout-minutes: 40
+        run: |
+          OUTPUT=$(flutter test integration_test/model_loading_integration_test.dart -d windows 2>&1) || true
+          echo "$OUTPUT"
+          if echo "$OUTPUT" | grep -q "Some tests failed" || ! echo "$OUTPUT" | grep -qE "tests passed"; then
+            echo "::error::model_loading_integration_test failed"
+            exit 1
+          fi

@@ -1,0 +1,31 @@
+{
+  "package": "animal_detection",
+  "repo": "hugocornellier/animal_detection",
+  "release_tag": "models-v1",
+  "hosts": [
+    {
+      "id": "github",
+      "label": "GitHub",
+      "native": "https://github.com/hugocornellier/animal_detection/releases/download/models-v1",
+      "web": "https://raw.githubusercontent.com/hugocornellier/animal_detection/models-v1/assets/models",
+      "files": "*",
+      "web_files": "in_git"
+    },
+    {
+      "id": "huggingface",
+      "label": "Hugging Face",
+      "native": "https://huggingface.co/hugocornellier/animal_detection-models/resolve/1c5222e3835ea4a3a5eb41b79adad58bc0473d75",
+      "web": "https://huggingface.co/hugocornellier/animal_detection-models/resolve/1c5222e3835ea4a3a5eb41b79adad58bc0473d75",
+      "files": [
+        "species_classifier_float16.tflite"
+      ],
+      "web_files": "*",
+      "note": "pinned commit 1c5222e3835ea4a3a5eb41b79adad58bc0473d75 of https://huggingface.co/hugocornellier/animal_detection-models"
+    }
+  ],
+  "not_on_huggingface": [
+    "superanimal_hrnet_w32_float16.tflite",
+    "superanimal_rtmpose_s_float16.tflite",
+    "superanimal_ssdlite_float16.tflite"
+  ]
+}

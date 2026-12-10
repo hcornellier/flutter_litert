@@ -1,0 +1,39 @@
+{
+  "package": "face_detection_tflite",
+  "repo": "hugocornellier/face_detection_tflite",
+  "release_tag": "models-v2",
+  "hosts": [
+    {
+      "id": "github",
+      "label": "GitHub",
+      "native": "https://github.com/hugocornellier/face_detection_tflite/releases/download/models-v2",
+      "web": "https://raw.githubusercontent.com/hugocornellier/face_detection_tflite/models-v2/assets/models",
+      "files": "*",
+      "web_files": "in_git"
+    },
+    {
+      "id": "huggingface",
+      "label": "Hugging Face",
+      "native": "https://huggingface.co/hugocornellier/face_detection_tflite-models/resolve/bab8d9181edf24432bf2dd121f557d6f8289a1ef",
+      "web": "https://huggingface.co/hugocornellier/face_detection_tflite-models/resolve/bab8d9181edf24432bf2dd121f557d6f8289a1ef",
+      "files": [
+        "face_blendshapes.tflite",
+        "face_detection_back.tflite",
+        "face_detection_front.tflite",
+        "face_detection_full_range.tflite",
+        "face_detection_full_range_sparse.tflite",
+        "face_detection_short_range.tflite",
+        "face_landmark.tflite",
+        "iris_landmark.tflite",
+        "selfie_multiclass.tflite",
+        "selfie_segmenter.tflite",
+        "selfie_segmenter_landscape.tflite"
+      ],
+      "web_files": "*",
+      "note": "pinned commit bab8d9181edf24432bf2dd121f557d6f8289a1ef of https://huggingface.co/hugocornellier/face_detection_tflite-models"
+    }
+  ],
+  "not_on_huggingface": [
+    "intel0095_float32.tflite"
+  ]
+}

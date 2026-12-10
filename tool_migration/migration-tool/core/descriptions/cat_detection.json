@@ -1,0 +1,4 @@
+{
+  "cat_face_landmarks_full.tflite": "Cat face landmark model: keypoints on each detected cat face.",
+  "cat_face_localizer.tflite": "Cat face detector: finds cat faces in the image."
+}

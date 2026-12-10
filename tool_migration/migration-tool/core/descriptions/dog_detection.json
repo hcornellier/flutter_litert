@@ -1,0 +1,4 @@
+{
+  "dog_face_landmarks_full.tflite": "Dog face landmark model: keypoints on each detected dog face.",
+  "dog_face_localizer.tflite": "Dog face detector: finds dog faces in the image."
+}

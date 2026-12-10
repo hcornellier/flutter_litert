@@ -1,0 +1,27 @@
+{
+  "package": "object_detection",
+  "repo": "hugocornellier/object_detection",
+  "release_tag": "models-v1",
+  "hosts": [
+    {
+      "id": "github",
+      "label": "GitHub",
+      "native": "https://github.com/hugocornellier/object_detection/releases/download/models-v1",
+      "web": "https://raw.githubusercontent.com/hugocornellier/object_detection/models-v1/assets/models",
+      "files": "*",
+      "web_files": "in_git"
+    },
+    {
+      "id": "huggingface",
+      "label": "Hugging Face",
+      "native": "https://huggingface.co/hugocornellier/object_detection-models/resolve/a084a89865ea8a349ac8194533958362344b3f1d",
+      "web": "https://huggingface.co/hugocornellier/object_detection-models/resolve/a084a89865ea8a349ac8194533958362344b3f1d",
+      "files": [
+        "efficientdet_lite0.tflite",
+        "efficientdet_lite2.tflite"
+      ],
+      "web_files": "*",
+      "note": "pinned commit a084a89865ea8a349ac8194533958362344b3f1d of https://huggingface.co/hugocornellier/object_detection-models"
+    }
+  ]
+}

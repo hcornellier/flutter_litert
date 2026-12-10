@@ -1,0 +1,82 @@
+{
+  "triggers": [
+    "DogDetector"
+  ],
+  "base_files": [],
+  "options": [
+    {
+      "parameter": "mode",
+      "enum": "DogDetectionMode",
+      "default": "full",
+      "values": {
+        "full": [
+          "dog_face_localizer.tflite",
+          "dog_face_landmarks_full.tflite",
+          "superanimal_ssdlite_float16.tflite",
+          "species_classifier_float16.tflite"
+        ],
+        "poseOnly": [
+          "superanimal_ssdlite_float16.tflite",
+          "species_classifier_float16.tflite"
+        ],
+        "faceOnly": [
+          "dog_face_localizer.tflite",
+          "dog_face_landmarks_full.tflite"
+        ]
+      }
+    },
+    {
+      "parameter": "poseModel",
+      "enum": "AnimalPoseModel",
+      "default": "rtmpose",
+      "values": {
+        "rtmpose": [
+          "superanimal_rtmpose_s_float16.tflite"
+        ],
+        "hrnet": [
+          "superanimal_hrnet_w32_float16.tflite"
+        ]
+      }
+    }
+  ],
+  "tokens": {
+    "DogDetectionMode.full": [
+      "dog_face_localizer.tflite",
+      "dog_face_landmarks_full.tflite",
+      "superanimal_ssdlite_float16.tflite",
+      "species_classifier_float16.tflite"
+    ],
+    "DogDetectionMode.poseOnly": [
+      "superanimal_ssdlite_float16.tflite",
+      "species_classifier_float16.tflite"
+    ],
+    "DogDetectionMode.faceOnly": [
+      "dog_face_localizer.tflite",
+      "dog_face_landmarks_full.tflite"
+    ],
+    "DogDetectionMode.values": [
+      "dog_face_localizer.tflite",
+      "dog_face_landmarks_full.tflite",
+      "superanimal_ssdlite_float16.tflite",
+      "species_classifier_float16.tflite"
+    ],
+    "AnimalPoseModel.rtmpose": [
+      "superanimal_rtmpose_s_float16.tflite"
+    ],
+    "AnimalPoseModel.hrnet": [
+      "superanimal_hrnet_w32_float16.tflite"
+    ],
+    "AnimalPoseModel.values": [
+      "superanimal_rtmpose_s_float16.tflite",
+      "superanimal_hrnet_w32_float16.tflite"
+    ]
+  },
+  "include": {
+    "animal_detection": [
+      "superanimal_ssdlite_float16.tflite",
+      "species_classifier_float16.tflite",
+      "superanimal_rtmpose_s_float16.tflite",
+      "superanimal_hrnet_w32_float16.tflite"
+    ]
+  }
+}

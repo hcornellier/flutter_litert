@@ -1,0 +1,27 @@
+{
+  "package": "dog_detection",
+  "repo": "hugocornellier/dog_detection",
+  "release_tag": "models-v1",
+  "hosts": [
+    {
+      "id": "github",
+      "label": "GitHub",
+      "native": "https://github.com/hugocornellier/dog_detection/releases/download/models-v1",
+      "web": "https://raw.githubusercontent.com/hugocornellier/dog_detection/models-v1/assets/models",
+      "files": "*",
+      "web_files": "in_git"
+    },
+    {
+      "id": "huggingface",
+      "label": "Hugging Face",
+      "native": "https://huggingface.co/hugocornellier/dog_detection-models/resolve/91bfaa09342e1d24cd6a671ec454afb26623611c",
+      "web": "https://huggingface.co/hugocornellier/dog_detection-models/resolve/91bfaa09342e1d24cd6a671ec454afb26623611c",
+      "files": [
+        "dog_face_landmarks_full.tflite",
+        "dog_face_localizer.tflite"
+      ],
+      "web_files": "*",
+      "note": "pinned commit 91bfaa09342e1d24cd6a671ec454afb26623611c of https://huggingface.co/hugocornellier/dog_detection-models"
+    }
+  ]
+}

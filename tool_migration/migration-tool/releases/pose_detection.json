@@ -1,0 +1,26 @@
+{
+  "pose_landmark_full.tflite": {
+    "in_git": true,
+    "licence": "Google MediaPipe BlazePose, Apache-2.0 (upstream MediaPipe; the repo has no model-specific licence note)",
+    "sha256": "82be6d591b9dad7d29fe21dc9fd892bf8b9602c458fb05209283de8282a0c488",
+    "size": 6438874
+  },
+  "pose_landmark_heavy.tflite": {
+    "in_git": true,
+    "licence": "Google MediaPipe BlazePose, Apache-2.0 (upstream MediaPipe; the repo has no model-specific licence note)",
+    "sha256": "a0fe0e6cbaeb36b6075fe520cfca38b0e212b258b6c4c6caf407c7ef5e3ff55c",
+    "size": 27704918
+  },
+  "pose_landmark_lite.tflite": {
+    "in_git": true,
+    "licence": "Google MediaPipe BlazePose, Apache-2.0 (upstream MediaPipe; the repo has no model-specific licence note)",
+    "sha256": "ad6cfd3c903eb31a4ee788b809e45ecf9fa69923b69b9f3f2d9ae616ff433e58",
+    "size": 2818390
+  },
+  "yolox_tiny_person_512_float32.tflite": {
+    "in_git": true,
+    "licence": "Megvii YOLOX-tiny (https://github.com/Megvii-BaseDetection/YOLOX), Apache-2.0; converted to TFLite at 512x512 and reduced to the COCO person class (see NOTICE)",
+    "sha256": "7a0f0400b938dacfeb7f8de85735c7282fd6ae207626632a7fb3c13913f9bd31",
+    "size": 20328904
+  }
+}

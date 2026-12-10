@@ -1,0 +1,34 @@
+{
+  "triggers": [
+    "ObjectDetector",
+    "ObjectDetection"
+  ],
+  "base_files": [],
+  "options": [
+    {
+      "parameter": "model",
+      "enum": "ObjectDetectionModel",
+      "default": "efficientDetLite0",
+      "values": {
+        "efficientDetLite0": [
+          "efficientdet_lite0.tflite"
+        ],
+        "efficientDetLite2": [
+          "efficientdet_lite2.tflite"
+        ]
+      }
+    }
+  ],
+  "tokens": {
+    "efficientDetLite0": [
+      "efficientdet_lite0.tflite"
+    ],
+    "efficientDetLite2": [
+      "efficientdet_lite2.tflite"
+    ],
+    "ObjectDetectionModel.values": [
+      "efficientdet_lite0.tflite",
+      "efficientdet_lite2.tflite"
+    ]
+  }
+}

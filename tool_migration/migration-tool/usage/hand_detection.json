@@ -1,0 +1,41 @@
+{
+  "triggers": [
+    "HandDetector",
+    "initialize"
+  ],
+  "base_files": [
+    "hand_detection.tflite"
+  ],
+  "options": [
+    {
+      "parameter": "mode",
+      "enum": "HandMode",
+      "default": "boxesAndLandmarks",
+      "values": {
+        "boxes": [],
+        "boxesAndLandmarks": [
+          "hand_landmark_full.tflite"
+        ]
+      }
+    },
+    {
+      "parameter": "enableGestures",
+      "default": "false",
+      "values": {
+        "true": [
+          "gesture_embedder.tflite",
+          "canned_gesture_classifier.tflite"
+        ],
+        "false": []
+      }
+    }
+  ],
+  "tokens": {
+    "HandMode.boxesAndLandmarks": [
+      "hand_landmark_full.tflite"
+    ],
+    "HandMode.values": [
+      "hand_landmark_full.tflite"
+    ]
+  }
+}

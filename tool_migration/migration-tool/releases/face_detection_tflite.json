@@ -1,0 +1,74 @@
+{
+  "face_blendshapes.tflite": {
+    "in_git": true,
+    "licence": "Google MediaPipe, Apache-2.0 (repo README; model card in doc/model_cards/)",
+    "sha256": "4f36dded049db18d76048567439b2a7f58f1daabc00d78bfe8f3ad396a2d2082",
+    "size": 955312
+  },
+  "face_detection_back.tflite": {
+    "in_git": true,
+    "licence": "Google MediaPipe, Apache-2.0 (repo README; model card in doc/model_cards/)",
+    "sha256": "e376cf6b168d5ece8a3cedb94acc4eb168a136aede125ccc3d903ef38f5beda8",
+    "size": 315332
+  },
+  "face_detection_front.tflite": {
+    "in_git": true,
+    "licence": "Google MediaPipe, Apache-2.0 (repo README; model card in doc/model_cards/)",
+    "sha256": "3bc182eb9f33925d9e58b5c8d59308a760f4adea8f282370e428c51212c26633",
+    "size": 229032
+  },
+  "face_detection_full_range.tflite": {
+    "in_git": true,
+    "licence": "Google MediaPipe, Apache-2.0 (repo README; model card in doc/model_cards/)",
+    "sha256": "99bf9494d84f50acc6617d89873f71bf6635a841ea699c17cb3377f9507cfec3",
+    "size": 1083984
+  },
+  "face_detection_full_range_sparse.tflite": {
+    "in_git": true,
+    "licence": "Google MediaPipe, Apache-2.0 (repo README; model card in doc/model_cards/)",
+    "sha256": "671dd2f9ed11a78436fc21cc42357a803dfc6f73e9fb86541be942d5716c2dce",
+    "size": 680736
+  },
+  "face_detection_short_range.tflite": {
+    "in_git": true,
+    "licence": "Google MediaPipe, Apache-2.0 (repo README; model card in doc/model_cards/)",
+    "sha256": "3bc182eb9f33925d9e58b5c8d59308a760f4adea8f282370e428c51212c26633",
+    "size": 229032
+  },
+  "face_landmark.tflite": {
+    "in_git": true,
+    "licence": "Google MediaPipe, Apache-2.0 (repo README; model card in doc/model_cards/)",
+    "sha256": "2efcb4f4de43c7614b80a3cc3e8a37354b3b3b40f75cce20f6f38f0f25d65493",
+    "size": 2439440
+  },
+  "intel0095_float32.tflite": {
+    "in_git": true,
+    "licence": "Intel Open Model Zoo face-reidentification-retail-0095, Apache-2.0 (converted to TFLite from Intel's PyTorch checkpoint Mobilenet_se_focal_121000.pt)",
+    "sha256": "0dd1addf3b165e61b1f1a1a957eeeaf1b9ce0c33472d48faa52b92a4fc9a83a0",
+    "size": 4500984
+  },
+  "iris_landmark.tflite": {
+    "in_git": true,
+    "licence": "Google MediaPipe, Apache-2.0 (repo README; model card in doc/model_cards/)",
+    "sha256": "d1744d2a09c25f501d39eba4faff47e53ecca8852c5ce19bce8eeac39357521f",
+    "size": 2640568
+  },
+  "selfie_multiclass.tflite": {
+    "in_git": true,
+    "licence": "Google MediaPipe, Apache-2.0 (repo README; model card in doc/model_cards/)",
+    "sha256": "c6748b1253a99067ef71f7e26ca71096cd449baefa8f101900ea23016507e0e0",
+    "size": 16371837
+  },
+  "selfie_segmenter.tflite": {
+    "in_git": true,
+    "licence": "Google MediaPipe, Apache-2.0 (repo README; model card in doc/model_cards/)",
+    "sha256": "191ac9529ae506ee0beefa6b2c945a172dab9d07d1e802a290a4e4038226658b",
+    "size": 249537
+  },
+  "selfie_segmenter_landscape.tflite": {
+    "in_git": true,
+    "licence": "Google MediaPipe, Apache-2.0 (repo README; model card in doc/model_cards/)",
+    "sha256": "490e9ea734313e0de10fa0cd9e3c6133e36ea4db2b7a49bde9ef019f72796b8e",
+    "size": 250177
+  }
+}

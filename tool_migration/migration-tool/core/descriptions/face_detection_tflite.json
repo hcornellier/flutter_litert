@@ -1,0 +1,14 @@
+{
+  "face_blendshapes.tflite": "Face blendshape model: 52 expression scores from face landmarks.",
+  "face_detection_back.tflite": "Face detector for rear-camera images (faces further away).",
+  "face_detection_front.tflite": "Face detector for front-camera selfies (faces close up).",
+  "face_detection_full_range.tflite": "Full-range face detector: faces up to about 5 m away.",
+  "face_detection_full_range_sparse.tflite": "Full-range face detector, sparse (faster) variant.",
+  "face_detection_short_range.tflite": "Short-range face detector: faces within about 2 m.",
+  "face_landmark.tflite": "Face mesh model: 468 3D landmarks per detected face.",
+  "intel0095_float32.tflite": "Intel face-reidentification-retail-0095: 256-value face embeddings for recognition and matching.",
+  "iris_landmark.tflite": "Iris model: iris and eye contour landmarks.",
+  "selfie_multiclass.tflite": "Multiclass selfie segmenter: hair, skin, clothes and background.",
+  "selfie_segmenter.tflite": "Selfie segmenter, square input: person versus background mask.",
+  "selfie_segmenter_landscape.tflite": "Selfie segmenter, landscape input: person versus background mask."
+}

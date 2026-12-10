@@ -1,0 +1,46 @@
+{
+  "triggers": [
+    "AnimalDetector",
+    "AnimalDetectorCore"
+  ],
+  "base_files": [
+    "superanimal_ssdlite_float16.tflite",
+    "species_classifier_float16.tflite"
+  ],
+  "options": [
+    {
+      "parameter": "enablePose",
+      "default": "true",
+      "values": {
+        "true": [],
+        "false": []
+      }
+    },
+    {
+      "parameter": "poseModel",
+      "enum": "AnimalPoseModel",
+      "default": "rtmpose",
+      "enabled_by": "enablePose",
+      "values": {
+        "rtmpose": [
+          "superanimal_rtmpose_s_float16.tflite"
+        ],
+        "hrnet": [
+          "superanimal_hrnet_w32_float16.tflite"
+        ]
+      }
+    }
+  ],
+  "tokens": {
+    "AnimalPoseModel.rtmpose": [
+      "superanimal_rtmpose_s_float16.tflite"
+    ],
+    "AnimalPoseModel.hrnet": [
+      "superanimal_hrnet_w32_float16.tflite"
+    ],
+    "AnimalPoseModel.values": [
+      "superanimal_rtmpose_s_float16.tflite",
+      "superanimal_hrnet_w32_float16.tflite"
+    ]
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "canned_gesture_classifier.tflite": "Gesture classifier: names the gesture from a gesture embedding.",
+  "gesture_embedder.tflite": "Gesture embedder: turns hand landmarks into a gesture embedding.",
+  "hand_detection.tflite": "Palm detector: finds hands in the image.",
+  "hand_landmark_full.tflite": "Hand landmark model: 21 keypoints per detected hand."
+}

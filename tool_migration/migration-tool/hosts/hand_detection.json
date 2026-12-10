@@ -1,0 +1,29 @@
+{
+  "package": "hand_detection",
+  "repo": "hugocornellier/hand_detection",
+  "release_tag": "models-v1",
+  "hosts": [
+    {
+      "id": "github",
+      "label": "GitHub",
+      "native": "https://github.com/hugocornellier/hand_detection/releases/download/models-v1",
+      "web": "https://raw.githubusercontent.com/hugocornellier/hand_detection/models-v1/assets/models",
+      "files": "*",
+      "web_files": "in_git"
+    },
+    {
+      "id": "huggingface",
+      "label": "Hugging Face",
+      "native": "https://huggingface.co/hugocornellier/hand_detection-models/resolve/169159798e8c789dff235246597ce188b806504f",
+      "web": "https://huggingface.co/hugocornellier/hand_detection-models/resolve/169159798e8c789dff235246597ce188b806504f",
+      "files": [
+        "canned_gesture_classifier.tflite",
+        "gesture_embedder.tflite",
+        "hand_detection.tflite",
+        "hand_landmark_full.tflite"
+      ],
+      "web_files": "*",
+      "note": "pinned commit 169159798e8c789dff235246597ce188b806504f of https://huggingface.co/hugocornellier/hand_detection-models"
+    }
+  ]
+}

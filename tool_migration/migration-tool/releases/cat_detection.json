@@ -1,0 +1,26 @@
+{
+  "LICENSE.md": {
+    "in_git": true,
+    "licence": "Package file, MIT",
+    "sha256": "b1bae1acdedfb8a3d78fedbce608dbe6554738dfad08457d46a98b987b17e095",
+    "size": 548
+  },
+  "cat_face_landmarks_full.tflite": {
+    "in_git": true,
+    "licence": "CC BY-NC 4.0, non-commercial only (trained on CatFLW by Martvel et al.; see NOTICE)",
+    "sha256": "1a8b09c4b30a8211de89979244ab90e595935c27fdba1e64b433990f8a3a5b66",
+    "size": 11549508
+  },
+  "cat_face_localizer.tflite": {
+    "in_git": true,
+    "licence": "CC BY-NC 4.0, non-commercial only (trained on CatFLW by Martvel et al.; see NOTICE)",
+    "sha256": "a9621320ba8ca39b706c82649737c3cb72ef10ba37200ee91e84346600bee0c7",
+    "size": 17230756
+  },
+  "species_mapping.json": {
+    "in_git": true,
+    "licence": "Package file, MIT",
+    "sha256": "a6ea5e8b11fa40f6acc1dce2316d29cd029259f22b38f52849d85a0fda28eb05",
+    "size": 18554
+  }
+}

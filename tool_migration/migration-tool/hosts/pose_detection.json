@@ -1,0 +1,31 @@
+{
+  "package": "pose_detection",
+  "repo": "hugocornellier/pose_detection",
+  "release_tag": "models-v3",
+  "hosts": [
+    {
+      "id": "github",
+      "label": "GitHub",
+      "native": "https://github.com/hugocornellier/pose_detection/releases/download/models-v3",
+      "web": "https://raw.githubusercontent.com/hugocornellier/pose_detection/models-v3/assets/models",
+      "files": "*",
+      "web_files": "in_git"
+    },
+    {
+      "id": "huggingface",
+      "label": "Hugging Face",
+      "native": "https://huggingface.co/hugocornellier/pose_detection-models/resolve/00cc56371e88343aba445645ceab50577fd54d0b",
+      "web": "https://huggingface.co/hugocornellier/pose_detection-models/resolve/00cc56371e88343aba445645ceab50577fd54d0b",
+      "files": [
+        "pose_landmark_full.tflite",
+        "pose_landmark_heavy.tflite",
+        "pose_landmark_lite.tflite"
+      ],
+      "web_files": "*",
+      "note": "pinned commit 00cc56371e88343aba445645ceab50577fd54d0b of https://huggingface.co/hugocornellier/pose_detection-models"
+    }
+  ],
+  "not_on_huggingface": [
+    "yolox_tiny_person_512_float32.tflite"
+  ]
+}
