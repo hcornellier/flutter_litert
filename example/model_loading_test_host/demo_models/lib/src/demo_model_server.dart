@@ -13,7 +13,8 @@
 /// - `/nocors/<file>`: the right bytes without CORS headers (a browser
 ///   refuses them).
 /// - `/cutonce/<file>`: like primary, but the first request of a file is
-///   cut halfway through the body.
+///   cut halfway through the body, [DemoModelServer.cutDelay] after its
+///   last bytes.
 /// - `/cutalways/<file>`: every request is cut right after its headers.
 /// - `/unpaced/<file>`: like primary, but never slowed down to
 ///   [DemoModelServer.realBytesPerSecond].
@@ -76,6 +77,9 @@ class DemoModelServer {
   /// The most bytes per second one request of [realModel] gets, or null
   /// for as fast as the connection goes.
   final int? realBytesPerSecond;
+
+  /// How long a cut connection stays open after its last bytes.
+  static const Duration cutDelay = Duration(seconds: 1);
 
   final Map<String, int> _requests = {};
   final Map<String, List<String>> _ranges = {};
@@ -259,6 +263,11 @@ class DemoModelServer {
         await socket.flush();
         await pace(stop - start);
       }
+      // A connection drops some time after its last bytes arrived. Chrome
+      // discards body bytes it has received but not yet given to the page
+      // when the connection breaks right after them (in CI the retry then
+      // asked for the whole file again), so the page gets time to read them.
+      if (end > start) await Future<void>.delayed(cutDelay);
     } finally {
       socket.destroy();
     }
