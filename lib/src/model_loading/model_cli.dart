@@ -594,7 +594,10 @@ String _resolve(String cwd, String path) {
       path.startsWith('/') ||
       path.startsWith(r'\') ||
       RegExp(r'^[A-Za-z]:[\\/]').hasMatch(path);
-  final joined = absolute ? path : '$cwd${Platform.pathSeparator}$path';
+  // A manifest folder is written with `/`; on Windows it is joined with
+  // `\` so that a printed path is in one style.
+  final native = Platform.isWindows ? path.replaceAll('/', r'\') : path;
+  final joined = absolute ? path : '$cwd${Platform.pathSeparator}$native';
   return joined.replaceFirst(RegExp(r'[\\/]+$'), '');
 }
 

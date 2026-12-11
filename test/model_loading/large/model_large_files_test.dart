@@ -725,7 +725,9 @@ class _FailingSink implements ModelSink {
 
   @override
   Future<void>? add(List<int> chunk) async {
-    if (_length > 100000) {
+    // The disk fills at 100000 bytes, however the body is split into chunks
+    // (a runner's loopback may deliver the whole file in one).
+    if (_length + chunk.length > 100000) {
       throw const FileSystemException('No space left on device');
     }
     _length += chunk.length;
