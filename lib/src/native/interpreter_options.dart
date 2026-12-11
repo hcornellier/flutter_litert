@@ -142,7 +142,14 @@ class InterpreterOptions {
   /// is not available on this platform.
   set errorReporter(void Function(String message)? reporter) {
     checkState(!_deleted, message: 'InterpreterOptions already deleted.');
-    final handle = reporter == null ? null : ErrorReporterHandle(reporter);
+    _setErrorReporterHandle(
+      reporter == null ? null : ErrorReporterHandle(reporter),
+    );
+  }
+
+  /// Installs [handle] as these options' error reporter and takes over the
+  /// caller's reference to it, releasing the handle it replaces.
+  void _setErrorReporterHandle(ErrorReporterHandle? handle) {
     tfliteBinding.TfLiteInterpreterOptionsSetErrorReporter(
       _options,
       handle == null ? nullptr : handle.reporter.cast(),
@@ -238,16 +245,23 @@ class InterpreterOptions {
   ///
   /// Used when interpreter creation cannot apply a configured delegate. CPU
   /// fallback must retain thread tuning, cancellation, the error reporter and
-  /// custom-op
-  /// registrations rather than retrying with an empty options object.
+  /// custom-op registrations rather than retrying with an empty options
+  /// object.
+  ///
+  /// The copy shares this object's error-reporter listener (it holds its own
+  /// reference) instead of opening a second one.
   InterpreterOptions copyWithoutDelegates() {
     checkState(!_deleted, message: 'InterpreterOptions already deleted.');
     final copy = InterpreterOptions();
     final threads = _threads;
     if (threads != null) copy.threads = threads;
     if (_cancellable) copy.cancellable = true;
-    final errorReporter = this.errorReporter;
-    if (errorReporter != null) copy.errorReporter = errorReporter;
+    // Share the listener rather than opening a second one. An interpreter
+    // created from the copy reports to the copy's listener, and Interpreter
+    // deletes the copy straight after creating it. Interpreter retains the
+    // listener of the original options, so both must be the same listener.
+    final handle = interpreterOptionsErrorReporter[this];
+    if (handle != null) copy._setErrorReporterHandle(handle..retain());
     if (_hasMediaPipeCustomOps) copy.addMediaPipeCustomOps();
     for (final customOp in _customOps) {
       copy.addCustomOp(

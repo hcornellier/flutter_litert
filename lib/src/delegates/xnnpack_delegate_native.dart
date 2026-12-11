@@ -129,6 +129,13 @@ class XNNPackDelegateOptions {
     String? weightCacheFilePath,
     XNNPackWeightsCache? weightsCache,
   }) {
+    // Checked before anything is allocated, so a throw leaks nothing.
+    if (weightsCache != null) {
+      checkState(
+        !weightsCache._deleted,
+        message: 'XNNPackWeightsCache already deleted.',
+      );
+    }
     final options = calloc<TfLiteXNNPackDelegateOptions>();
     // Build the options struct in Dart rather than calling the native
     // TfLiteXNNPackDelegateOptionsDefault(), which returns the struct by value.
@@ -148,10 +155,6 @@ class XNNPackDelegateOptions {
     options.ref.weight_cache_lock_memory = false;
 
     if (weightsCache != null) {
-      checkState(
-        !weightsCache._deleted,
-        message: 'XNNPackWeightsCache already deleted.',
-      );
       options.ref.weights_cache = weightsCache._cache;
     }
 

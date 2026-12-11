@@ -165,13 +165,24 @@ class Interpreter {
     // interpreter is destroyed.
     // The interpreter keeps calling the options' error reporter after the
     // options are deleted, so it holds its own reference to the listener.
+    // The CPU fallback's options share that listener (copyWithoutDelegates),
+    // so this is the listener of the interpreter in both cases.
     final errorReporter = options == null
         ? null
         : interpreterOptionsErrorReporter[options];
     errorReporter?.retain();
-    return Interpreter._(interpreter, hasActiveDelegate: hasActiveDelegate)
-      .._modelBuffer = model.detachBuffer()
-      .._errorReporter = errorReporter;
+    try {
+      return Interpreter._(interpreter, hasActiveDelegate: hasActiveDelegate)
+        .._modelBuffer = model.detachBuffer()
+        .._errorReporter = errorReporter;
+    } catch (_) {
+      // allocateTensors() failed, so no Interpreter owns the native
+      // interpreter or the listener reference. Delete the interpreter first:
+      // it must not outlive the listener it reports to.
+      tfliteBinding.TfLiteInterpreterDelete(interpreter);
+      errorReporter?.release();
+      rethrow;
+    }
   }
 
   /// Creates [Interpreter] from a model file
