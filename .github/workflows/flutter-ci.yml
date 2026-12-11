@@ -382,6 +382,14 @@ jobs:
           test/model_loading/model_errors_test.dart
           test/model_loading/model_loading_purity_test.dart
           test/model_loading/model_usage_scanner_test.dart
+          test/model_loading/core/model_app_folder_test.dart
+          test/model_loading/core/model_cache_io_test.dart
+          test/model_loading/core/model_cli_test.dart
+          test/model_loading/core/model_errors_test.dart
+          test/model_loading/core/model_provider_test.dart
+          test/model_loading/core/model_sha256_test.dart
+          test/model_loading/core/model_usage_scanner_test.dart
+          test/model_loading/large/model_large_files_test.dart
 
       # Builds the example app and runs real CompiledModel inference inside
       # it, configuring windows/CMakeLists.txt in CI and proving the production
@@ -528,6 +536,13 @@ jobs:
           test/model_loading/model_core_additions_test.dart
           test/model_loading/model_errors_test.dart
           test/model_loading/model_usage_scanner_test.dart
+          test/model_loading/core/model_app_folder_test.dart
+          test/model_loading/core/model_cache_web_test.dart
+          test/model_loading/core/model_errors_test.dart
+          test/model_loading/core/model_provider_test.dart
+          test/model_loading/core/model_sha256_test.dart
+          test/model_loading/core/model_usage_scanner_test.dart
+          test/model_loading/large/model_cache_web_chunked_test.dart
 
       - name: Install web example dependencies
         working-directory: example_web

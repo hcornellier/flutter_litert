@@ -1,3 +1,63 @@
+## 4.5.0
+
+Adds the rest of the model loading core (version 3.3) for packages built on
+flutter_litert whose models are too large to publish with their code: the
+provider that bundles or downloads, verifies and caches model files, and the
+`download_models` command. Packages that carried their own copy of the core
+can now take it from flutter_litert (see
+[MIGRATING_MODEL_LOADING.md](MIGRATING_MODEL_LOADING.md)). No new
+dependency, and nothing in 4.4.0 changes.
+
+### Model loading
+
+* **`package:flutter_litert/model_loading.dart`**, a new library (not
+  exported by `package:flutter_litert/flutter_litert.dart`). It exports
+  everything in `model_loading_manifest.dart`, plus:
+  * `ModelProvider` with the `bundled`, `download`, `bundledThenDownload` and
+    `custom` modes, and `load`, `loadFile`, `importFile`, `missing`,
+    `download`, `isAvailable`, `remove`, `clearCache` and `sourcesFor`.
+  * `ModelFetcher` (`ModelFetcher.platform`: `dart:io` `HttpClient` on
+    native platforms, the browser's `fetch` on the web), `ModelRangeFetcher`,
+    `ModelFetchResponse`, `ModelNetworkException` and
+    `parseContentRangeStart`.
+  * `ModelSha256` and `sha256Hex`, a built-in SHA-256 that gives the same
+    digest on the VM, dart2js and dart2wasm.
+* **`package:flutter_litert/model_loading_cli.dart`**, a new pure-Dart
+  library with `dart:io` and no Flutter import, for a package's
+  `bin/download_models.dart`: `runModelCli` and the exit codes `cliExitOk`,
+  `cliExitFailure` and `cliExitUsage`.
+* Large files (core 3.3, over core 3.2):
+  * On native platforms a download streams into a `.part` file and is
+    hashed as it arrives, so a file is never held in memory while it
+    downloads. `loadFile` returns the verified file's path (for
+    `Interpreter.fromFile`) and stamps it, so later calls do not hash it
+    again.
+  * A cut download resumes with an HTTP `Range` request, and a resume that
+    made progress does not use up an attempt. A host that ignores the range
+    is read again from the start.
+  * `importFile` checks a file the app downloaded itself (for example with a
+    background download manager) and puts it in the cache.
+  * A `.part` file left by a killed app is deleted on the next download of
+    that file, once it is more than an hour old.
+  * `headerTimeout` (default `timeout`) is the wait for a host's response
+    headers, separate from the silence `timeout` while the body arrives.
+  * On the web a file over 128 MiB is stored in Cache Storage as parts plus
+    an index, and `onCacheWriteFailed` reports a write the browser refuses;
+    the file then stays usable from memory for the page.
+  * A host that keeps cutting the connection fails with `httpError`, not
+    `offline`.
+  * Download progress comes at most once per 0.5 % of a file or per 100 ms,
+    plus the last event, instead of once per network chunk.
+* `ModelFile.bundledDirectory`, `ModelManifest.bundledDirectoryOf` and
+  `ModelManifest.bundledDirectories`, for files a package bundles from
+  another package's asset folder.
+* `modelLoadingCoreVersion` is now `'3.3'` (`modelLoadingCoreMinor` 3).
+* The README section
+  [Model loading types for packages](README.md#model-loading-types-for-packages)
+  now covers the whole core, with recipes for `cupertino_http`,
+  `cronet_http` and `background_downloader` (system proxy, Wi-Fi only,
+  background downloads).
+
 ## 4.4.0
 
 Moves every native platform to LiteRT 2.4.1 and TensorFlow Lite 2.22.0, and
