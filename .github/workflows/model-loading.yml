@@ -731,7 +731,11 @@ jobs:
           export DEMO_REAL_RATE=$REAL_MODEL_RATE
           peak="$RUNNER_TEMP/renderer-peak-kb"
           echo 0 > "$peak"
+          # The step runs with -e and pipefail: before Chrome starts, grep
+          # finds no renderer and fails, which ended the sampler at once and
+          # reported 0 MB.
           (
+            set +e +o pipefail
             while true; do
               kb=$(ps -eo rss=,args= | grep -a -- '--type=renderer' | grep -v grep \
                 | awk 'BEGIN { m = 0 } { if ($1 > m) m = $1 } END { print m }')
