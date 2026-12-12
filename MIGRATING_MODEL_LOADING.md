@@ -34,7 +34,9 @@ animal_detection.
    the package still lists them for its own code, keep those). A package
    with an older copy (core v3 or v3.1, whose models class has an
    `httpClient` option) moves to v3.2 first, or takes its changes in the same
-   release: `httpClient` becomes `fetcher`.
+   release: `httpClient` becomes `fetcher`, and `clearCache()` removes only
+   the package's own files (in v3.1 it also removed the files it caches for
+   another package, such as cat_detection's animal_detection files).
 
 2. **Raise flutter_litert.** In `pubspec.yaml`:
 
@@ -158,6 +160,11 @@ still bundled into, read from and cached in animal_detection's folders.
   animal files match animal's `releases/animal_detection.json`.
 - Their test harnesses (`test_harness/*/pubspec.yaml`) import flutter_litert
   directly once their imports change, so they list it.
+- `CatModels.clearCache()` (v3.2 and later) leaves the animal_detection files
+  alone. A test that starts from an empty cache also calls
+  `AnimalModels.download().clearCache()`, or a file an earlier test downloaded
+  is still found (cat_detection's integration test, moving from v3.1, needed
+  this).
 - Add the `enabled_values` gate to `poseModel`: it only matters when `mode`
   is `full` or `poseOnly`:
 

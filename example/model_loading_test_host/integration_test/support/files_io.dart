@@ -29,9 +29,12 @@ Future<String> writeDemoFile(
   int size, {
   bool corrupt = false,
 }) async {
-  final dir = await Directory(
+  // On macOS the temporary directory path_provider names
+  // (`Library/Caches/<bundle id>` in the app's container) may not exist yet.
+  final temp = await Directory(
     (await getTemporaryDirectory()).path,
-  ).createTemp('model_import');
+  ).create(recursive: true);
+  final dir = await temp.createTemp('model_import');
   final bytes = demoModelBytes(name, size);
   if (corrupt) bytes[0] ^= 0xff;
   final file = File('${dir.path}/$name');
