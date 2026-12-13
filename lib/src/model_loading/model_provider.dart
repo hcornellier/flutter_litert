@@ -434,6 +434,7 @@ abstract class ModelProvider {
     }
     for (final MapEntry(key: cache, value: names) in own.entries) {
       await cache.clear(names);
+      await cache.clearLegacy(names);
     }
   }
 
@@ -753,16 +754,31 @@ abstract class ModelProvider {
   ModelCache _cacheOf(ModelFile entry) {
     final custom = _cacheDirectory;
     final key = custom ?? '${entry.package}/${entry.version}';
-    return _caches.putIfAbsent(
-      key,
-      () => ModelCache(
+    return _caches.putIfAbsent(key, () {
+      final cache = ModelCache(
         packageName: entry.package,
         releaseTag: entry.version,
         directory: custom,
         onWriteFailed: _onCacheWriteFailed ?? _logCacheWriteFailure,
-      ),
-    );
+      );
+      if (custom == null && entry.package == manifest.package) {
+        // Releases before the cache moved to %LOCALAPPDATA% cached in the
+        // roaming AppData on Windows: remove those copies, once per process.
+        // Only this package's own files, by name; does nothing elsewhere.
+        if (_legacyCleared.add(entry.package)) {
+          unawaited(cache.clearLegacy(_ownFileNames()));
+        }
+      }
+      return cache;
+    });
   }
+
+  static final Set<String> _legacyCleared = {};
+
+  List<String> _ownFileNames() => [
+    for (final f in manifest.files)
+      if (f.package == manifest.package) f.name,
+  ];
 
   static void _logCacheWriteFailure(String file, Object error) {
     debugPrint(

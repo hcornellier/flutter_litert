@@ -253,4 +253,39 @@ void main() {
     expect(folder.path, '/tmp/model_cache');
     expect(folder.note, contains('fuchsia'));
   });
+
+  group('the Windows folder before %LOCALAPPDATA%', () {
+    String legacy({String? company, String? product}) =>
+        legacyWindowsSupportFolder(
+          roamingAppData: r'C:\Users\u\AppData\Roaming\',
+          executable: r'C:\apps\My App\my_app.exe',
+          company: company,
+          product: product,
+        );
+
+    test('company and product from the version resource', () {
+      expect(
+        legacy(company: 'com.example', product: 'my_app'),
+        r'C:\Users\u\AppData\Roaming\com.example\my_app',
+      );
+    });
+
+    test('no company: the product alone', () {
+      expect(legacy(product: 'my_app'), r'C:\Users\u\AppData\Roaming\my_app');
+    });
+
+    test('no product: the executable name', () {
+      expect(
+        legacy(company: 'Acme', product: '  '),
+        r'C:\Users\u\AppData\Roaming\Acme\my_app',
+      );
+    });
+
+    test('names made safe as path_provider_windows does', () {
+      expect(
+        legacy(company: 'A<b>:c "d"/e\\f|g?h*', product: 'Tool v1...  '),
+        r'C:\Users\u\AppData\Roaming\A_b__c _d__e_f_g_h_\Tool v1',
+      );
+    });
+  });
 }

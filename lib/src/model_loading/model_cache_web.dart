@@ -180,6 +180,9 @@ class ModelCache {
   /// `<packageName>-<releaseTag>`).
   Future<String?> directoryPath() async => null;
 
+  /// Nothing to do on the web: Cache Storage never moved.
+  Future<void> clearLegacy(Iterable<String> fileNames) async {}
+
   /// Removes the files named [fileNames] (with their parts); every other
   /// entry stays.
   ///

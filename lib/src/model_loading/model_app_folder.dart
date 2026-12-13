@@ -181,3 +181,35 @@ String? _bundleId(String executable, String? Function(String path)? read) {
 
 String _trimEnd(String path) =>
     path.length > 1 ? path.replaceFirst(RegExp(r'[/\\]+$'), '') : path;
+
+/// The folder model caches used on Windows before the cache moved to
+/// `%LOCALAPPDATA%`: `path_provider`'s `getApplicationSupportDirectory()`,
+/// which is `<roaming AppData>\<CompanyName>\<ProductName>`, the names read
+/// from the executable's version resource ([company], [product]). The
+/// company is left out when missing, and the executable's name stands in
+/// for a missing product, as `path_provider_windows` does.
+String legacyWindowsSupportFolder({
+  required String roamingAppData,
+  required String executable,
+  String? company,
+  String? product,
+}) {
+  final productName = _windowsFolderName(product) ?? _exeName(executable);
+  final companyName = _windowsFolderName(company);
+  final base = _trimEnd(roamingAppData);
+  return companyName == null
+      ? '$base\\$productName'
+      : '$base\\$companyName\\$productName';
+}
+
+/// [raw] made safe as a folder name the way `path_provider_windows` does,
+/// or null when nothing is left.
+String? _windowsFolderName(String? raw) {
+  if (raw == null) return null;
+  var name = raw
+      .replaceAll(RegExp(r'[<>:"/\\|?*]'), '_')
+      .trimRight()
+      .replaceAll(RegExp(r'[.]+$'), '');
+  if (name.length > 255) name = name.substring(0, 255);
+  return name.isEmpty ? null : name;
+}

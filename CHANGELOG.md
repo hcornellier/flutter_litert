@@ -51,6 +51,12 @@ dependency, and nothing in 4.4.0 changes.
 * `ModelFile.bundledDirectory`, `ModelManifest.bundledDirectoryOf` and
   `ModelManifest.bundledDirectories`, for files a package bundles from
   another package's asset folder.
+* Windows: copies a package's earlier releases cached in the roaming AppData
+  (`path_provider`'s `%APPDATA%\<company>\<product>`, before the cache moved
+  to `%LOCALAPPDATA%`) are removed the first time the package's provider is
+  used in each run, and by `clearCache()`. Only that package's own model
+  files, matched by name, and the folders they leave empty; nothing when a
+  `cacheDirectory:` is passed.
 * `modelLoadingCoreVersion` is now `'3.3'` (`modelLoadingCoreMinor` 3).
 * The README section
   [Model loading types for packages](README.md#model-loading-types-for-packages)

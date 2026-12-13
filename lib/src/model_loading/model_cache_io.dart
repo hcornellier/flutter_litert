@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'model_app_folder.dart';
 import 'model_fetch.dart' show ModelPartSink;
 import 'model_sha256.dart';
+import 'model_windows_version.dart';
 
 /// File-system model cache for Android, iOS, macOS, Linux and Windows.
 ///
@@ -259,7 +260,70 @@ class ModelCache {
   Future<void> clear(Iterable<String> fileNames) async {
     final names = fileNames.toSet();
     if (names.isEmpty) return;
-    final directory = await _resolveDirectory();
+    await _clearIn(await _resolveDirectory(), names);
+  }
+
+  /// Removes the files named [fileNames], as [clear] does, from the folder
+  /// this package's releases cached in on Windows before the cache moved to
+  /// `%LOCALAPPDATA%` (see [legacyFolder]), in every release folder there,
+  /// then the release and package folders when they are left empty.
+  ///
+  /// Does nothing for a cache in a folder passed as `cacheDirectory:`, or
+  /// when there is no such folder. Never throws.
+  Future<void> clearLegacy(Iterable<String> fileNames) async {
+    final names = fileNames.toSet();
+    if (_customDirectory != null || names.isEmpty) return;
+    try {
+      final root = legacyFolder();
+      // Never the current cache, should the two folders ever be the same.
+      if (root == null ||
+          root.toLowerCase() == appFolder().path.toLowerCase()) {
+        return;
+      }
+      final package = Directory('$root${Platform.pathSeparator}$packageName');
+      final releases = await package
+          .list(followLinks: false)
+          .where((e) => e is Directory)
+          .cast<Directory>()
+          .toList();
+      for (final release in releases) {
+        await _clearIn(release, names);
+        await _deleteIfEmpty(release);
+      }
+      await _deleteIfEmpty(package);
+    } on Exception {
+      // Not there, or in use: the files are only left behind.
+    }
+  }
+
+  static Future<void> _deleteIfEmpty(Directory directory) async {
+    try {
+      if (await directory.list().isEmpty) await directory.delete();
+    } on FileSystemException {
+      // Not empty after all, or gone.
+    }
+  }
+
+  /// The folder caches used on Windows before 4.5.0 (`path_provider`'s
+  /// application support folder, under the roaming AppData), or null on
+  /// other platforms. Replaceable in tests.
+  static String? Function() legacyFolder = _windowsLegacyFolder;
+
+  static String? _windowsLegacyFolder() {
+    if (!Platform.isWindows) return null;
+    final roaming = Platform.environment['APPDATA'];
+    if (roaming == null || roaming.isEmpty) return null;
+    final executable = Platform.resolvedExecutable;
+    final (company, product) = readWindowsVersionNames(executable);
+    return legacyWindowsSupportFolder(
+      roamingAppData: roaming,
+      executable: executable,
+      company: company,
+      product: product,
+    );
+  }
+
+  Future<void> _clearIn(Directory directory, Set<String> names) async {
     final separator = Platform.pathSeparator;
     try {
       await for (final entity in directory.list(followLinks: false)) {

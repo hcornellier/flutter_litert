@@ -34,6 +34,9 @@ class ModelCache {
   /// Removes the files named [fileNames]; every other file stays.
   Future<void> clear(Iterable<String> fileNames) => _unsupported();
 
+  /// See the native cache.
+  Future<void> clearLegacy(Iterable<String> fileNames) async {}
+
   /// Unsupported.
   Future<String> pathOf(String fileName) => _unsupported();
 

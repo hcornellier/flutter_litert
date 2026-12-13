@@ -176,4 +176,81 @@ void main() {
     await cache.delete('a.tflite');
     expect(names(), ['b.tflite']);
   });
+
+  group('clearLegacy', () {
+    late Directory root;
+    final legacyFolder = ModelCache.legacyFolder;
+    final sep = Platform.pathSeparator;
+
+    setUp(() async {
+      root = await Directory.systemTemp.createTemp('model_cache_legacy_');
+      ModelCache.legacyFolder = () => root.path;
+    });
+
+    tearDown(() async {
+      ModelCache.legacyFolder = legacyFolder;
+      await root.delete(recursive: true);
+    });
+
+    File put(String relative) =>
+        File('${root.path}$sep${relative.replaceAll('/', sep)}')
+          ..createSync(recursive: true)
+          ..writeAsStringSync('x');
+
+    ModelCache defaultCache() =>
+        ModelCache(packageName: 'pkg', releaseTag: 'models-new');
+
+    test('removes the named files in every release folder, then the empty '
+        'folders', () async {
+      put('pkg/models-old/a.tflite');
+      put('pkg/models-old/a.tflite.12.0f.part');
+      put('pkg/models-old/a.tflite.verified');
+      put('pkg/models-older/a.tflite');
+      put('pkg/models-older/b.tflite');
+      final unrelated = put('pkg/models-older/notes.txt');
+      final otherPackage = put('other/models-old/a.tflite');
+      final appFile = put('settings.json');
+
+      await defaultCache().clearLegacy(['a.tflite', 'b.tflite']);
+
+      expect(
+        Directory('${root.path}${sep}pkg${sep}models-old').existsSync(),
+        isFalse,
+      );
+      expect(
+        Directory(
+          '${root.path}${sep}pkg${sep}models-older',
+        ).listSync().map((e) => e.path).toList(),
+        [unrelated.path],
+      );
+      expect(otherPackage.existsSync(), isTrue);
+      expect(appFile.existsSync(), isTrue);
+    });
+
+    test('removes the package folder once nothing is left', () async {
+      put('pkg/models-old/a.tflite');
+      await defaultCache().clearLegacy(['a.tflite']);
+      expect(Directory('${root.path}${sep}pkg').existsSync(), isFalse);
+      expect(root.existsSync(), isTrue);
+    });
+
+    test('nothing there, or no legacy folder: no error', () async {
+      await defaultCache().clearLegacy(['a.tflite']);
+      ModelCache.legacyFolder = () => null;
+      await defaultCache().clearLegacy(['a.tflite']);
+    });
+
+    test(
+      'a cache in a folder passed as cacheDirectory leaves it alone',
+      () async {
+        final file = put('pkg/models-old/a.tflite');
+        await ModelCache(
+          packageName: 'pkg',
+          releaseTag: 'models-new',
+          directory: directory.path,
+        ).clearLegacy(['a.tflite']);
+        expect(file.existsSync(), isTrue);
+      },
+    );
+  });
 }
