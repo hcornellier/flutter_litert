@@ -1755,7 +1755,7 @@ CameraController.startImageStream
 |---|---|
 | `prepareCameraFrame(...)` | Packs planes into a backend-neutral `CameraFrame`. No copy for a single-plane BGRA/RGBA frame. |
 | `prepareCameraFrameFromImage(obj)` | Same, accepting any `CameraImage`-shaped object (`width`, `height`, `planes`), so this package needs no `camera` dependency. |
-| `CameraFrame.decodePlan()` | Backend-neutral decode instructions: colour conversion, rotation, stride padding, visible size, and operation order. |
+| `CameraFrame.decodePlan()` | Backend-neutral decode instructions: colour conversion, rotation, stride padding (BGRA/RGBA), visible size, and operation order. |
 | `rotationForFrame(...)` | Upright rotation from sensor orientation, device orientation, and lens direction. |
 | `detectionSize(...)` | Post-rotation, post-downscale size. This is the coordinate space your results live in. |
 | `FrameThrottle` | Single-slot gate; drops frames arriving while one is still processing. |
@@ -1874,8 +1874,15 @@ data.
 
 A YUV frame of odd width or height is packed one column or row larger, with the
 last column or row repeated, because YUV420 colour conversion needs even
-dimensions. `plan.visibleWidth` and `plan.visibleHeight` keep the real size and
-`plan.hasStridePadding` is true: crop the converted image to the visible size.
+dimensions. `plan.visibleWidth` and `plan.visibleHeight` keep the real size:
+crop the converted image to it when it is larger (`plan.hasStridePadding` stays
+`false` for YUV, as in 4.4.0, so existing decoders never crop a YUV source
+buffer). For `packYuv420`, a reuse buffer (`into:`) must have the even-rounded
+length `w * h * 3 ~/ 2`. No camera plugin is known to deliver an odd size in
+practice: CoreVideo (iOS and macOS; checked on macOS) rounds the chroma size up,
+Android 6 to 11 rounds it down (the last real chroma column and row are
+repeated), and Android 12+ refuses `Image.getPlanes()` for odd-size `YUV_420_888`
+images.
 
 ### Drawing the overlay
 
@@ -1920,17 +1927,25 @@ dependencies:
 ```
 
 Linux and Windows frames arrive as a single 4-channel BGRA plane, and so do
-macOS frames by default. On macOS, camera_desktop 2.1+ delivers 2-plane NV12
+macOS frames by default. On macOS, `camera_desktop` 2.1+ delivers 2-plane NV12
 (`format.raw` 875704438, the `420v` pixel format) instead when the
-`CameraController` asks for `ImageFormatGroup.yuv420`. Web frames from
-camera_web 0.3.6+ arrive as a single 4-channel plane too.
+`CameraController` asks for `ImageFormatGroup.yuv420`. On iOS,
+`camera_avfoundation` delivers a single BGRA plane (`format.raw` 1111970369,
+with no `bytesPerPixel`) by default and for `ImageFormatGroup.bgra8888`, and
+2-plane NV12 for `ImageFormatGroup.yuv420` (the BGRA shape was read from
+`camera_avfoundation` 0.11.1 and has not been run on a physical iPhone). Web
+frames from `camera_web` 0.3.6+ arrive as a single 4-channel plane too.
 `prepareCameraFrameFromImage` decodes all of these. It reads a single plane's
-byte order from `CameraImage.format.raw`, so camera_desktop 2.x (`'BGRA'`),
-camera_desktop 1.x (`'RGBA'` on Linux and Windows) and camera_web 0.3.6+
-(`'rgba8888'`) all decode correctly without an `isBgra` argument.
+byte order from `CameraImage.format.raw`, so `camera_desktop` 2.x (`'BGRA'`),
+`camera_desktop` 1.x (`'RGBA'` on Linux and Windows), `camera_avfoundation` on
+iOS (`1111970369`) and `camera_web` 0.3.6+ (`'rgba8888'`) all decode correctly
+without an `isBgra` argument. (If you call the lower-level `prepareCameraFrame`
+yourself with an iOS BGRA frame, pass `pixelStride: 4`, since `bytesPerPixel`
+is null.)
 
 On Android, set `imageFormatGroup: ImageFormatGroup.yuv420` on the
-`CameraController` to prevent a JPEG fallback.
+`CameraController` to prevent a JPEG fallback (`ImageFormatGroup.nv21` delivers
+a single packed plane and is not decoded by `prepareCameraFrameFromImage`).
 
 ### Working demos
 
@@ -1988,9 +2003,9 @@ manifest.
 
 | Import | Contents | Runs |
 |---|---|---|
-| `package:flutter_litert/model_loading.dart` | `ModelProvider` (the four modes and custom), `ModelFetcher`, `ModelRangeFetcher`, `ModelFetchResponse`, `ModelNetworkException`, `parseContentRangeStart`, `ModelSha256`, `sha256Hex`, and everything in `model_loading_manifest.dart` | In the app, on every platform including the web. Imports Flutter. |
+| `package:flutter_litert/model_loading.dart` | `ModelProvider` (the `bundled`, `download`, `bundledThenDownload` and `custom` constructors), `ModelFetcher`, `ModelRangeFetcher`, `ModelFetchResponse`, `ModelNetworkException`, `ModelRedirectException`, `parseContentRangeStart`, `ModelSha256`, `sha256Hex`, and everything in `model_loading_manifest.dart` | In the app, on every platform including the web. Imports Flutter. |
 | `package:flutter_litert/model_loading_manifest.dart` | `ModelManifest`, `ModelFile`, `ModelHost`, `ModelSource`, `ModelUsage`, `ModelOption`, `scanModelUsage`, `ModelException`, `ModelErrorReason`, `ModelAttempt`, `ModelDownloadProgress`, `modelLoadingCoreVersion` and `isModelLoadingCoreCompatible` | Anywhere: pure Dart, with no Flutter and no `dart:io` import. |
-| `package:flutter_litert/model_loading_cli.dart` | `runModelCli` and the exit codes `cliExitOk` (0), `cliExitFailure` (1) and `cliExitUsage` (64), the fetcher and SHA-256 types, and everything in `model_loading_manifest.dart` | Only under `dart run`: pure Dart with `dart:io`, no Flutter import, directly or transitively. |
+| `package:flutter_litert/model_loading_cli.dart` | `runModelCli`, `addPubspecAsset`, the exit codes `cliExitOk` (0), `cliExitFailure` (1) and `cliExitUsage` (64), the fetcher and SHA-256 types, and everything in `model_loading_manifest.dart` | Only under `dart run`: pure Dart with `dart:io`, no Flutter import, directly or transitively. |
 
 None of them is exported by `package:flutter_litert/flutter_litert.dart`. An
 app normally never imports them: it uses the models class of the package it
@@ -2010,8 +2025,13 @@ A package needs four things, and the generator writes all of them:
 
 #### Generating them
 
+The generator (`core/gen_wrapper.py`) lives in
+[`hugocornellier/model-loading-kit`](https://github.com/hugocornellier/model-loading-kit)
+(or you can write the four files by hand, using the generated templates below
+as a reference):
+
 ```sh
-python3 gen_wrapper.py --package my_detection --prefix My --out . \
+python3 core/gen_wrapper.py --package my_detection --prefix My --out . \
   --core flutter_litert
 ```
 
@@ -2383,13 +2403,13 @@ optional:
 | Option | Default | What it does |
 |---|---|---|
 | `hosts` | `MyModels.defaultHosts` | The hosts to download from, in order. Replaces the defaults; spread `...MyModels.defaultHosts` after your own to keep them as fallbacks. |
-| `allowedModels` | every file | The only files ever downloaded. Any other file fails with `notAllowed` without touching the network. A name that is not a file of the package throws `ArgumentError` when the provider is created. |
+| `allowedModels` | every file | The only files this provider may load from the download cache or download. Any other non-bundled file fails with `notAllowed` without touching the network (also when cached already), is reported as not available by `isAvailable` and listed by `missing`, and is refused by `download` and `importFile`. A name that is not a file of the package throws `ArgumentError` when the provider is created. |
 | `cacheDirectory` | the app's data folder | Where downloads are stored, on native platforms. Ignored on the web. |
 | `attemptsPerHost` | `3` | Attempts at each host before the next one. At least 1, or `ArgumentError`. |
-| `timeout` | 30 seconds | The longest silence while connecting, and between two parts of a file. Positive, or `ArgumentError`. |
-| `headerTimeout` | `timeout` | The longest wait for a host's response headers. Raise it for a fetcher that answers only once it has the whole file. Positive, or `ArgumentError`. |
+| `timeout` | 30 seconds | The longest silence between two parts of a file; with the built-in native fetcher, also the longest wait for a connection. Positive, or `ArgumentError`. |
+| `headerTimeout` | `timeout` | The longest wait for a host's response headers, counted from the start of the request (so connecting is part of it). Raise it for a fetcher that answers only once it has the whole file. Positive, or `ArgumentError`. |
 | `fetcher` | `ModelFetcher.platform(timeout: timeout, headerTimeout: headerTimeout)` | Performs every HTTP GET. |
-| `onCacheWriteFailed` | a line in the app's log | On the web: called with a file the browser refused to store (a full quota) and the error. The file still loads, from memory, for this page only. |
+| `onCacheWriteFailed` | a line in the app's log | On the web: called with a file the browser refused to store (a full quota, or no Cache Storage on this page) and the error. The file still loads, from memory, for this page only. |
 | `directory`, `bundle` | as in `bundled` | `bundledThenDownload` only. |
 
 The methods, the same in every mode:
@@ -2397,12 +2417,12 @@ The methods, the same in every mode:
 | Member | What it does |
 |---|---|
 | `load(file)` | The bytes of `file`. Concurrent loads of one file share one download. |
-| `loadFile(file, {onProgress})` | The path of `file` in the download cache, downloaded first when it is not there. Download modes on native platforms only (see [loadFile and importFile](#loadfile-and-importfile)). |
-| `importFile(file, path, {keepSource})` | Puts a copy the app downloaded itself into the cache, after checking its size and SHA-256. Returns its path in the cache. |
-| `missing(files)` | The files that are neither bundled nor cached. Never uses the network. Always empty for custom. |
-| `download(files, {onProgress})` | Downloads and caches the missing files without loading them. With `bundled`, a missing file fails with `notBundled`; a file not in `allowedModels` fails with `notAllowed`; both before anything is downloaded. |
-| `isAvailable(file)` | Bundled, or cached with the right SHA-256 (a bad cached copy is deleted). Always true for custom. |
-| `remove(file)`, `clearCache()` | Delete one cached file (any file of the manifest), or the cached copies of the package's own files and partial downloads of them. `clearCache()` deletes nothing else: not another file in a `cacheDirectory:` folder, not the files of another package it uses (that package and the app may still need them). They do nothing for `bundled` and custom. |
+| `loadFile(file, {onProgress})` | The path of `file` in the download cache, downloaded first when it is not there. A call that joins a running download of the same file receives its progress from the bytes received so far. Download modes on native platforms only (see [loadFile and importFile](#loadfile-and-importfile)). |
+| `importFile(file, path, {keepSource})` | Puts a copy the app downloaded itself into the cache, after checking its size and SHA-256 (fails with `notAllowed` if `file` is not in `allowedModels`). Returns its path in the cache. |
+| `missing(files)` | The files that are not available (neither bundled nor, when allowed, cached). Never uses the network. Always empty for custom. |
+| `download(files, {onProgress})` | Downloads and caches the missing files without loading them; a call joining a running download receives its progress from the bytes received so far. With `bundled`, a missing file fails with `notBundled`; a file not in `allowedModels` fails with `notAllowed`; both before anything is downloaded. |
+| `isAvailable(file)` | Bundled, or (when in `allowedModels`) cached with the right SHA-256 (a bad cached copy is deleted). Always true for custom. |
+| `remove(file)`, `clearCache()` | Delete one cached file (any file of the manifest), or the cached copies of the package's own files and partial downloads of them (except parts held by a running download). On Windows, when no `cacheDirectory:` was passed, `clearCache()` also deletes the package's own model files that earlier releases cached in roaming AppData (and empty folders they leave). `clearCache()` deletes nothing else: not another file in a `cacheDirectory:` folder, not the files of another package it uses (that package and the app may still need them). They do nothing for `bundled` and custom. |
 | `sourcesFor(file)` | The URLs that would be tried for `file`, in order (none for `bundled` and custom). |
 | `MyModels.files`, `MyModels.defaultHosts` | The manifest's files, and the default hosts on this platform. |
 
@@ -2413,7 +2433,8 @@ totalBytes`, 0.0 to 1.0). An event comes when 0.5 % more of the file has
 arrived or 100 ms have passed since the last one, not once per network chunk
 (over 100,000 chunks for a 600 MB file over HTTPS). The last event of a successful download has a
 `fraction` of 1.0; when nothing is missing there is one event with
-`fileCount` 0.
+`fileCount` 0. An error thrown by `onProgress` stops the download, keeps any
+resumable part and propagates to the caller unchanged instead of being retried.
 
 #### hosts and defaultHosts
 
@@ -2441,14 +2462,18 @@ Each host gets `attemptsPerHost` attempts, with waits of 1 s and then 2 s,
 for a network error, a timeout, HTTP 408, 429 or 5xx, a connection cut
 before the end of the file, and a wrong SHA-256. Any other status moves to
 the next host at once (404 counts as `notFound`, the others as
-`httpError`). Bytes are hashed while they stream, so there is no second pass
-over a large file.
+`httpError`), except a client error (400, 403, ..., other than 404, 408, 416
+or 429) to a ranged request, which falls back once to a plain GET for the whole
+file without using up an attempt; redirects that do not lead to the file
+(`ModelRedirectException`) also move on at once as `httpError`. Bytes are
+hashed while they stream, so there is no second pass over a large file.
 
 When a connection is cut after part of a file arrived, and the fetcher is a
 `ModelRangeFetcher` (the built-in one is), the next request asks for the rest
 only (`Range: bytes=<received>-`), so the bytes already received are not
-sent again. A resume that made progress does not use up an attempt, up to 20
-resumes per host. A host that ignores the range (it answers 200, or a 206
+sent again. A resume that added bytes from that host does not use up an
+attempt, up to 20 resumes per host (a failed try at a host that sent nothing
+always counts). A host that ignores the range (it answers 200, or a 206
 for another offset) is read again from the start.
 
 On Android, iOS, macOS, Linux and Windows this also works across app
@@ -2456,22 +2481,30 @@ restarts. The download goes to `<file>.<first 16 hex digits of its
 SHA-256>.part`, with a small `.part.json` record of the URL, size, SHA-256
 and the host's validator (a strong `ETag`, else `Last-Modified`). When the
 app is killed, crashes or loses the network, the next download of that file
+tries the host the part came from first (then the others in order) and
 continues where the part ends: it sends `Range: bytes=<length>-` with that
-validator as `If-Range`, so a host whose file changed answers 200 and the
-download starts again from zero. Progress starts from the bytes already on
-disk. The part is used only for the same URL, size and SHA-256, and only
+validator as `If-Range` (the built-in native fetcher, when the host sent a
+strong `ETag` or `Last-Modified`), so a host whose file changed answers 200
+and the download starts again from zero. A custom `ModelRangeFetcher` resumes
+without `If-Range`: a file put together from two versions fails the SHA-256
+check and is downloaded again from zero. Progress starts from the bytes already
+on disk. The part is used only for the same URL, size and SHA-256, and only
 with a `ModelRangeFetcher`; otherwise it is deleted and the download starts
-from zero. A resumed file whose SHA-256 is wrong is downloaded once more
-from zero before it fails with `checksumMismatch`. While one isolate or
-process holds a file's part (a lock on its record), another one downloading
-the same file at the same time writes to a part of its own.
+from zero. A resumed file whose SHA-256 is wrong is downloaded again from zero;
+the resumed try does not count as one of the host's attempts. While one
+isolate or process holds a file's part (an exclusive lock on its record, plus
+a `<part>.<pid>.<process instance>.lock` claim file between isolates on POSIX),
+another one downloading the same file at the same time writes to a part of its
+own.
 
 #### loadFile and importFile
 
-On Android, iOS, macOS, Linux and Windows, a download streams into a
-`<file>.part` file next to the cache, is hashed as it arrives, and is
-renamed into place once its SHA-256 matches. The whole file is never in
-memory while it downloads, whatever its size.
+On Android, iOS, macOS, Linux and Windows, a download streams into a `.part`
+file in the cache folder, next to the final file (`<file>.<first 16 hex digits
+of its SHA-256>.part`, or `<file>.<pid>.<random>.part` when another download
+holds that one), is hashed as it arrives, and is renamed into place once its
+SHA-256 matches. The whole file is never in memory while it downloads,
+whatever its size.
 
 ```dart
 final models = MyModels.download();
@@ -2482,11 +2515,13 @@ final path = await models.loadFile(
 final interpreter = Interpreter.fromFile(File(path));
 ```
 
-`loadFile` writes a small stamp next to the verified file (its SHA-256,
-size and modification time), so a later call returns the path without
-hashing the file again while it is unchanged. It throws `UnsupportedError` on
-the web, in the `bundled` and custom modes, and for a file the app bundles (a
-bundled asset has no path; use `load`).
+`loadFile` writes a `<file>.verified` stamp next to the verified file (its
+SHA-256, size and modification time as they were when the file was hashed), so
+a later call returns the path without hashing the file again while size and
+modification time are unchanged (a same-size rewrite that restores the original
+modification time is not detected). It throws `UnsupportedError` on the web, in
+the `bundled` and custom modes, and for a file the app bundles (a bundled asset
+has no path; use `load`).
 
 `importFile(file, path, {bool keepSource = false})` is for an app that
 downloads a file with its own tool, for example a system download manager
@@ -2501,10 +2536,15 @@ left where it is and fails with `checksumMismatch`. See
 
 `ModelFetcher.platform({Duration timeout, Duration? headerTimeout})` is the
 built-in fetcher. On native platforms it is a `dart:io` `HttpClient` per
-GET, following up to 10 redirects, with `timeout` as its connection timeout
-and `headerTimeout` (default `timeout`) as the wait for the response
-headers. On the web it is the browser's `fetch`, read as a stream so
-progress updates during each file. Both are `ModelRangeFetcher`s.
+GET, following up to 10 redirects (throwing `ModelRedirectException` on a loop
+or beyond 10 hops): `headerTimeout` (default `timeout`) is the longest wait for
+the response headers from the start of the request, `timeout` is also the
+longest wait to connect (so connecting fails after the shorter of the two), and
+a body that goes silent for longer than `timeout` fails with a
+`TimeoutException`. On the web it is the browser's `fetch`, read as a stream so
+progress updates during each file (`headerTimeout` covers connecting plus
+headers; `timeout` covers silence while the reader waits for body data). Both
+are `ModelRangeFetcher`s.
 
 `dart:io` reads the proxy only from the `http_proxy`, `https_proxy` and
 `no_proxy` environment variables, which apps on Android and iOS do not have.
@@ -2532,7 +2572,9 @@ final models = MyModels.download(fetcher: MyFetcher());
 ```
 
 `get` follows redirects itself, returns every status as it is, and throws
-only when there is no answer at all. The provider does the retries, the
+only when there is no answer at all (throw `ModelRedirectException` when
+redirects do not lead to the file, so the download reports `httpError` and
+moves on without retrying). The provider does the retries, the
 timeouts and the SHA-256 check. `fetcher` replaces the `httpClient`
 (`package:http`) option of core v3 and v3.1.
 
@@ -2703,10 +2745,16 @@ there with the right SHA-256 is skipped. Each file streams to a `.part` file
 next to its target, hashed as it arrives, and is renamed into place once
 verified. Each host gets 3 attempts (1 s and 2 s waits, 30 s timeout), and a
 cut download resumes; there are no flags for these. Each folder written to
-is added under `flutter:` `assets:` in `pubspec.yaml` (`    - <folder>/`,
-`ModelManifest.pubspecAssetLine`), unless it is listed already or the folder
-is outside the current folder. Exit codes: `0` done, `1` a file failed, no
-`lib/` folder, or `--auto` found no use, `64` invalid arguments.
+is added under `flutter:` `assets:` in `pubspec.yaml` (`    - <folder>/`;
+`ModelManifest.pubspecAssetLine` is the line for the package's own folder),
+unless it is listed already, the folder is outside the current folder, or
+`pubspec.yaml` writes `flutter:` or `assets:` in flow style (in which case a
+warning prints the lines to add and exit code stays `0`). While downloading,
+SIGINT (Ctrl-C) and, off Windows, SIGTERM delete `.part` files being written
+and exit with `130`/`143`; parts left by a killed run are swept at the start of
+the next run. Exit codes: `0` done, `1` a file failed, no `lib/` folder, an
+output folder could not be created, or `--auto` found no use, `64` invalid
+arguments.
 
 ### Where downloads are stored
 
@@ -2719,28 +2767,41 @@ is:
 | iOS | `<app container>/Library/Application Support`, the same as `getApplicationSupportDirectory()`. |
 | macOS | `~/Library/Application Support/<CFBundleIdentifier>` (read from `Contents/Info.plist`, else the executable name), the same as `getApplicationSupportDirectory()`. |
 | Windows | `%LOCALAPPDATA%\<executable name>` (`path_provider` uses `%APPDATA%\<company>\<product>`). |
-| Linux | `$XDG_DATA_HOME/<executable name>` when it is an absolute path, else `~/.local/share/<executable name>`. |
+| Linux | `$XDG_DATA_HOME/<executable name>` when it is an absolute path, else `~/.local/share/<executable name>` (`path_provider` uses the application id when the app has one). |
 | Web | Cache Storage, in a cache named `<package>-<version>`; in memory for the page's lifetime when Cache Storage is not available or full. |
+
+On Windows, the package's own model files that earlier releases (with their own
+copy of the core, through `path_provider`) cached under
+`%APPDATA%\<company>\<product>\<package>\` are deleted by name (with the
+folders they leave empty) the first time a `download` or `bundledThenDownload`
+provider of the package opens its download cache in a run, and by
+`clearCache()`. Nothing is deleted there when `cacheDirectory:` is passed.
 
 `cacheDirectory:` wins on native platforms: every file goes straight into it,
 with no subfolders. It can be any folder of the app: `clearCache()` deletes
-only the package's own model files there (and partial downloads of them),
-never another file. Writes go to a `.part` file and are then renamed. The
-part a download can continue after a restart (see
+only the package's own model files there (and partial downloads and stamps of
+them, except parts held by a running download), never another file. Next to
+`<file>`, the cache may create `<file>.verified`, `<file>.<sha16>.part`,
+`<file>.<sha16>.part.json`, `<file>.<sha16>.part.<pid>.<instance>.lock` (POSIX
+only) and `<file>.<pid>.<hex>.part`. Writes go to a `.part` file and are then
+renamed. The part a download can continue after a restart (see
 [Retries and resumed downloads](#retries-and-resumed-downloads)) is kept for
 7 days after its last write, then deleted the next time that file is
 downloaded; a part for another SHA-256 of the file (an older version) is
-deleted at once. Any other `.part` file left by an app that was killed
-mid-download is deleted the next time that file is downloaded, once it is
-more than an hour old (a younger one may belong to another isolate or
-process that is still writing). A folder that cannot be found or written (for example
-`LOCALAPPDATA` or `HOME` not set) gives `cacheWriteFailed`.
+deleted the next time that file is downloaded, whatever its age. Any other
+`.part` file left by an app that was killed mid-download is deleted the next
+time that file is downloaded, once it is more than an hour old (a younger one
+may belong to another isolate or process that is still writing). A folder that
+cannot be found or written (for example `LOCALAPPDATA` or `HOME` not set) gives
+`cacheWriteFailed` from `load`, `loadFile`, `download` and `importFile`.
 
 On the web, a file larger than 128 MiB is stored in Cache Storage as
 128 MiB parts plus an index entry written last, so a browser that limits the
 size of one entry still caches it. An index whose parts are not all there
-reads as not cached. When the browser refuses a write (a full quota),
-`onCacheWriteFailed` is called and the file is kept in memory for the page.
+reads as not cached, and an interrupted delete or write leaves no parts that a
+later write or `clearCache()` cannot remove. When the browser refuses a write
+(a full quota, or no Cache Storage on the page), `onCacheWriteFailed` is called
+and the file is kept in memory for the page.
 
 ### Errors
 
@@ -2755,16 +2816,18 @@ then each download; each with `host`, `uri`, `reason`, `statusCode`,
 |---|---|---|
 | `notBundled` | `bundled` and the file is not an asset. | Run the command the message names (`dart run <package>:download_models --models <file>`), add the folder to `pubspec.yaml`, rebuild; or download at run time. |
 | `notAllowed` | The file is not in `allowedModels`. Nothing was downloaded. | Add it to `allowedModels`, bundle it, or use a configuration that does not need it. |
-| `offline` | No host could be reached. | Check the network; the platform notes below; on the web, CORS. |
+| `offline` | No host could be reached, or the connection was lost during the download and did not come back. | Check the network; the platform notes below; on the web, CORS. |
 | `timeout` | Every attempt timed out (or some were offline and the rest timed out). | Check the connection, or pass a longer `timeout:`. |
 | `notFound` | Every host answered 404, or no host carries the file. | Check that each host serves `<host>/<file>`, or spread `defaultHosts` into `hosts`. |
-| `httpError` | Other HTTP errors, a host that kept cutting the connection before the end of the file, or a mix. | Try again later; `attempts` shows each answer. |
+| `httpError` | Other HTTP errors, redirects that did not end, a host that kept cutting the connection before the end of the file, or a mix. | Try again later; `attempts` shows each answer. |
 | `checksumMismatch` | A host sent bytes with the wrong SHA-256, or `importFile` was given another file. | Fix the mirror; on a public network, sign in to its captive portal. |
-| `cacheWriteFailed` | Downloaded and verified, but not stored. | Free some storage, or pass a writable `cacheDirectory:`. |
+| `cacheWriteFailed` | The cache could not be used (folder or part could not be created, a write failed during the download, or the verified file could not be stored, imported or read back). | Free some storage, or pass a writable `cacheDirectory:`. |
 
-A host that answered and then cut the connection was reachable, so it is
-not reported as `offline`: its attempt says `The connection was cut after
-<received> of <size> bytes`, and the reason is `httpError`.
+A host that answered and then kept cutting the connection was reachable, so it
+is not reported as `offline`: its attempt says `The connection was cut after
+<received> of <size> bytes`, and the reason is `httpError`. If the connection
+dropped mid-download and every host tried afterwards was unreachable, the
+overall reason is `offline`.
 
 `ArgumentError` is thrown for a file name that is not in the manifest, and
 for an `attemptsPerHost` below 1 or a `timeout` or `headerTimeout` that is
@@ -2823,9 +2886,9 @@ const String version = modelLoadingCoreVersion; // '3.3'
 `modelLoadingCoreMajor` (3) and `modelLoadingCoreMinor` (3) are its parts. A
 minor version only adds to the one before it. Generated code asserts
 `isModelLoadingCoreCompatible(major: 3, minor: 3)`, so an app that resolves a
-flutter_litert with an older core fails with a message that says to upgrade
-flutter_litert. flutter_litert 4.4.0 has core 3.1 (the manifest library
-only); 4.5.0 has core 3.3.
+flutter_litert with an older core fails in debug builds with a message that
+says to upgrade flutter_litert. flutter_litert 4.4.0 has core 3.1 (the manifest
+library only); 4.5.0 has core 3.3.
 
 ### No dependencies
 

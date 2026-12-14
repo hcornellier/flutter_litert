@@ -1,12 +1,14 @@
 # Moving a package from its copy of the model loading core to flutter_litert
 
 This is for the packages that carry a copy of the model loading core v3.2 in
-`lib/src/model_loading/core/` (the 18 files `gen_wrapper.py` copies), and
-that now take it from `package:flutter_litert` 4.5.0 instead. flutter_litert
-4.5.0 has core 3.3: core 3.2 plus additions for large files (downloads stream
-to disk and resume, `loadFile`, `importFile`, `headerTimeout`,
-`onCacheWriteFailed`). Nothing in 3.2 changes, so the move changes imports
-and the pubspec, not the package's public API.
+`lib/src/model_loading/core/` (the 18 files `core/gen_wrapper.py` in
+[`hugocornellier/model-loading-kit`](https://github.com/hugocornellier/model-loading-kit)
+copies), and that now take it from `package:flutter_litert` 4.5.0 instead.
+flutter_litert 4.5.0 has core 3.3: core 3.2 plus additions for large files
+(downloads stream to disk and resume, `loadFile`, `importFile`,
+`headerTimeout`, `onCacheWriteFailed`). Nothing in 3.2 is removed; a few
+runtime details change (see [What the package's apps notice](#what-the-packages-apps-notice)),
+so the move changes imports and the pubspec, not the package's public API.
 
 The worked list is the seven detection packages at the end. cat_detection and
 dog_detection differ from the others because they use four files of
@@ -50,10 +52,12 @@ animal_detection.
    A pubspec under `example/` or `test_harness/` whose own code now imports
    flutter_litert (step 4) lists it too.
 
-3. **Regenerate the wrapper** with the same inputs as before:
+3. **Regenerate the wrapper** with `core/gen_wrapper.py` from
+   [`hugocornellier/model-loading-kit`](https://github.com/hugocornellier/model-loading-kit),
+   using the same inputs as before:
 
    ```sh
-   python3 gen_wrapper.py --package <package> --prefix <Prefix> --out . \
+   python3 core/gen_wrapper.py --package <package> --prefix <Prefix> --out . \
      --core flutter_litert
    ```
 
@@ -118,10 +122,20 @@ animal_detection.
   command flags and cache folders are the same.
 - Large files work better: on native platforms a download streams to a
   `.part` file instead of memory, a cut download resumes from where it
-  stopped, progress comes at most once per 0.5 % of a file or per 100 ms,
-  and a host that cuts the connection is reported as `httpError` (the
-  attempt says "The connection was cut after X of Y bytes") instead of
-  `offline`. On the web a file over 128 MiB is cached in parts.
+  stopped, progress is reported when 0.5 % more of the file has arrived or
+  100 ms have passed since the last event, and a host that keeps cutting the
+  connection is reported as `httpError` (the attempt says "The connection was
+  cut after X of Y bytes") instead of `offline` (if connectivity is lost
+  mid-download and never comes back, the overall reason is still `offline`).
+  On the web a file over 128 MiB is cached in parts.
+- On Windows, the package's own model files that earlier releases cached
+  under `%APPDATA%\<company>\<product>\<package>\` (before the cache moved to
+  `%LOCALAPPDATA%`) are deleted by name, along with empty folders they leave,
+  the first time a `download` or `bundledThenDownload` provider opens its
+  download cache in a run and by `clearCache()` (nothing is deleted when
+  `cacheDirectory:` is passed).
+- `allowedModels` also applies to cached files across `isAvailable`,
+  `missing`, `download` and `importFile`, matching `load`.
 - New, optional: `loadFile`, `importFile`, `headerTimeout` and
   `onCacheWriteFailed` (see flutter_litert's README, "Model loading types for
   packages").

@@ -14,23 +14,48 @@ Linux and the web. It is not published with the package.
   for the files.
 - `lib/main.dart`: an app that uses `DemoDetector`. `download_models` scans
   it to choose what to bundle.
+- `lib/resume_main.dart`: a minimal app entry point for the kill-and-restart
+  resume test (`tool/resume_kill_test.sh`, `demo_models/tool/serve_resume.dart`,
+  `.github/workflows/resume-kill.yml`).
 - `integration_test/model_loading_test.dart`: the four modes (bundled by
   `download_models`, bundled and chosen, downloaded at run time, mixed), the
   custom loader, the error reasons (`notBundled`, `notAllowed`,
-  `checksumMismatch`, `notFound`, `offline`) and the fallback from one host
-  to the next; and the large model additions of core 3.3: a cut download
-  resumed with an HTTP Range request, a connection that is always cut
-  (an HTTP error that points to `importFile`), `loadFile` and `importFile`.
+  `checksumMismatch`, `notFound`, `offline`, `timeout`) and the fallback from
+  one host to the next; and the large model additions of core 3.3: a cut
+  download resumed with an HTTP Range request (delayed and immediate drops),
+  redirects (same-origin and cross-origin), a host that hides `Content-Range`,
+  a connection that is always cut (an HTTP error that points to `importFile`),
+  `headerTimeout` and body-stall `timeout`, `loadFile` and `importFile`.
 - `integration_test/real_model_test.dart`: the large real model check (see
-  below). It is skipped unless the build names a real model.
+  below). It is skipped when the build gives none of `REAL_MODEL`,
+  `REAL_MODEL_SIZE` and `REAL_MODEL_SHA256`, and fails when it gives only some
+  of them. A CI run that was asked to do the check fails when its log has no
+  `REAL_MODEL` line.
+- `tool/`: scripts used by CI and local runs, including `bundle_models.sh`
+  (`auto` or `chosen`; deletes existing files in `assets/demo_models/models`
+  first and checks the server counted fresh requests), `with_demo_server.sh`,
+  `check_download_models.sh`, `run_integration_test.sh`,
+  `ios_integration_test.sh`, `check_ios_integration_test.sh`,
+  `android_real_model_test.sh`, `fetch_real_model.sh`, `real_model_summary.sh`
+  and `resume_kill_test.sh`.
 
 The server (`demo_models/lib/src/demo_model_server.dart`) serves every file
-under `/primary`, `/mirror`, `/missing`, `/corrupt`, `/flaky`, `/nocors`,
-`/cutonce` (the first request of a file is cut at half its size),
-`/cutalways` (every request is cut right after its headers) and `/unpaced`.
-It honours `Range: bytes=n-` requests (206, or 416 past the end), and
-reports what it was asked for and sent at `/requests`, `/ranges` and
-`/sent`, all three cleared by `/reset`.
+(and on-demand `synthetic_<size>.bin` files) under `/primary`, `/mirror`,
+`/missing`, `/corrupt`, `/flaky`, `/nocors`, `/cutonce` (the first request of
+a file is cut at half its size after a short pause), `/cutnow` (a quarter, a
+wait, a second quarter, then dropped at once), `/noexpose` (cut once, no
+`Access-Control-Expose-Headers`), `/cutalways` (every request is cut right
+after its headers), `/slowheaders` (holds before sending headers until
+`/release` or `/reset`), `/stall` (headers and a quarter on the first request,
+then silence until `/release` or `/reset`), `/redirect/<file>` and
+`/redirect/<behaviour>/<file>` (302, same origin), `/redirectcross/...` (302
+between `127.0.0.1` and `localhost` on the same port) and `/unpaced`. Every
+file answer carries a strong `ETag`; it honours `Range: bytes=n-` (206, or 416
+past the end) and `If-Range` (200 with the whole file when the tag differs),
+reports what it was asked for and sent at `/requests` (including preflight
+requests under `OPTIONS <path>`), `/ranges`, `/ifranges` and `/sent` (cleared
+by `/reset`), releases held requests at `/release`, answers `ok` at `/health`
+and stops on `/shutdown`.
 
 ## Run it
 
