@@ -19,7 +19,9 @@ enum CameraFrameConversion {
   /// Windows).
   rgba2bgr,
 
-  /// YUV420 semi-planar NV12 to BGR (iOS camera plugin default).
+  /// YUV420 semi-planar NV12 to BGR (iOS camera plugin default, and
+  /// camera_desktop 2.1+ on macOS when `ImageFormatGroup.yuv420` is
+  /// requested).
   yuv2bgrNv12,
 
   /// YUV420 semi-planar NV21 to BGR (common Android layout).
@@ -51,7 +53,9 @@ enum CameraFrameDecodeOrder {
   /// Resize/crop/rotate first, then convert to BGR/RGB/etc.
   resizeRotateThenColorConvert,
 
-  /// Convert colour first, then resize/crop/rotate.
+  /// Convert colour first, then resize/crop/rotate. When
+  /// [CameraFrameDecodePlan.hasStridePadding] is true, crop the converted
+  /// image to the visible size before resizing or rotating.
   colorConvertThenResizeRotate,
 }
 
@@ -64,13 +68,18 @@ class CameraFrameDecodePlan {
   /// The packed source layout to reconstruct before colour conversion.
   final PackedImageLayout sourceLayout;
 
-  /// Logical image width before [rotation], excluding stride padding.
+  /// Logical image width before [rotation], excluding stride padding and the
+  /// column `packYuv420` adds to an odd-width frame.
   final int visibleWidth;
 
-  /// Logical image height before [rotation].
+  /// Logical image height before [rotation], excluding the row `packYuv420`
+  /// adds to an odd-height frame.
   final int visibleHeight;
 
-  /// Whether `sourceLayout.cols` contains padded columns beyond [visibleWidth].
+  /// Whether the decoded source is larger than [visibleWidth] x
+  /// [visibleHeight]: BGRA/RGBA row-stride columns, or the column and row
+  /// `packYuv420` adds to an odd-sized YUV frame. When true, crop to
+  /// [visibleWidth] x [visibleHeight] at the step [order] describes.
   final bool hasStridePadding;
 
   /// Colour conversion required by the source bytes.
@@ -104,9 +113,13 @@ class CameraFrameDecodePlan {
 /// The [bytes] buffer is either a tightly-packed YUV420 buffer produced by
 /// `packYuv420`, or the raw 4-channel plane of a desktop BGRA/RGBA frame.
 ///
-/// - [width], [height]: the output pixel dimensions before any [rotation].
-///   For YUV this matches the luma plane; for BGRA/RGBA this is the logical
-///   image size (which may be smaller than the buffer's stride width).
+/// - [width], [height]: the pixel dimensions before any [rotation]. For YUV
+///   this matches the packed luma plane, which is always even-sized; for
+///   BGRA/RGBA this is the logical image size (which may be smaller than the
+///   buffer's stride width).
+/// - [visibleWidth], [visibleHeight]: the camera image's real size within
+///   [width] x [height]. They differ only for a YUV frame with an odd width
+///   or height, which `packYuv420` pads by one column or row.
 /// - [strideCols]: the Mat column count used when reconstructing a 4-channel
 ///   Mat from a BGRA/RGBA buffer (`rowStride ~/ 4`). For YUV frames this
 ///   equals [width] since `packYuv420` produces a tightly-packed buffer.
@@ -116,11 +129,21 @@ class CameraFrame {
   /// The packed pixel bytes, ready for colour conversion.
   final Uint8List bytes;
 
-  /// Output width in pixels (pre-rotation).
+  /// Width in pixels (pre-rotation). For YUV this is the packed luma width.
   final int width;
 
-  /// Output height in pixels (pre-rotation).
+  /// Height in pixels (pre-rotation). For YUV this is the packed luma height.
   final int height;
+
+  /// Width of the camera image in pixels (pre-rotation). Equals [width]
+  /// unless the frame was padded, as `packYuv420` pads a YUV frame of odd
+  /// width by one column.
+  final int visibleWidth;
+
+  /// Height of the camera image in pixels (pre-rotation). Equals [height]
+  /// unless the frame was padded, as `packYuv420` pads a YUV frame of odd
+  /// height by one row.
+  final int visibleHeight;
 
   /// Mat column count when reconstructing a Mat from [bytes]. For BGRA/RGBA
   /// this is `rowStride ~/ 4` and may exceed [width] (in which case the
@@ -133,6 +156,8 @@ class CameraFrame {
   /// Optional rotation to apply after conversion, or null for none.
   final CameraFrameRotation? rotation;
 
+  /// Creates a camera frame. [visibleWidth] and [visibleHeight] default to
+  /// [width] and [height].
   const CameraFrame({
     required this.bytes,
     required this.width,
@@ -140,7 +165,10 @@ class CameraFrame {
     required this.strideCols,
     required this.conversion,
     this.rotation,
-  });
+    int? visibleWidth,
+    int? visibleHeight,
+  }) : visibleWidth = visibleWidth ?? width,
+       visibleHeight = visibleHeight ?? height;
 
   /// Builds backend-neutral decode instructions for this frame.
   ///
@@ -160,9 +188,10 @@ class CameraFrame {
                 ? PackedImageFormat.bgra8888
                 : PackedImageFormat.rgba8888,
           ),
-          visibleWidth: width,
-          visibleHeight: height,
-          hasStridePadding: strideCols != width,
+          visibleWidth: visibleWidth,
+          visibleHeight: visibleHeight,
+          hasStridePadding:
+              strideCols != visibleWidth || height != visibleHeight,
           conversion: conversion,
           rotation: rotation,
           order: CameraFrameDecodeOrder.resizeRotateThenColorConvert,
@@ -184,9 +213,9 @@ class CameraFrame {
             channels: 1,
             format: format,
           ),
-          visibleWidth: width,
-          visibleHeight: height,
-          hasStridePadding: false,
+          visibleWidth: visibleWidth,
+          visibleHeight: visibleHeight,
+          hasStridePadding: width != visibleWidth || height != visibleHeight,
           conversion: conversion,
           rotation: rotation,
           order: CameraFrameDecodeOrder.colorConvertThenResizeRotate,
@@ -275,12 +304,18 @@ bool _defaultIsBgra(dynamic cameraImage) {
 /// Auto-detects the layout based on plane count and pixel stride:
 /// - **1 plane, `pixelStride >= 4`** -> packed BGRA (or RGBA if [isBgra] is
 ///   false). The `planes` buffer is referenced directly; no copy.
-/// - **2 planes** -> NV12. Repacked tightly via `packYuv420`.
+/// - **2 planes** -> NV12 (iOS, and macOS with camera_desktop 2.1+ when
+///   `ImageFormatGroup.yuv420` is requested). Repacked tightly via
+///   `packYuv420`.
 /// - **3 planes** -> NV21 or I420 (auto-detected from U pixel stride). Repacked
 ///   tightly via `packYuv420`.
 ///
+/// A YUV frame with an odd width or height is padded to even by `packYuv420`;
+/// the returned frame's [CameraFrame.visibleWidth] and
+/// [CameraFrame.visibleHeight] give its real size.
+///
 /// Returns null for unsupported shapes (empty planes, missing U plane for
-/// YUV, odd width/height for YUV420).
+/// YUV, non-positive width/height for YUV420).
 ///
 /// [isBgra] selects BGRA (default; camera_desktop 2.x on every desktop
 /// platform) vs. RGBA (camera_desktop 1.x on Linux and Windows) for the desktop
@@ -340,6 +375,8 @@ CameraFrame? prepareCameraFrame({
     width: packed.width,
     height: packed.height,
     strideCols: packed.width,
+    visibleWidth: packed.visibleWidth,
+    visibleHeight: packed.visibleHeight,
     conversion: switch (packed.layout) {
       YuvLayout.nv12 => CameraFrameConversion.yuv2bgrNv12,
       YuvLayout.nv21 => CameraFrameConversion.yuv2bgrNv21,
@@ -363,6 +400,8 @@ Map<String, dynamic> cameraFrameRpcFields(
   'width': frame.width,
   'height': frame.height,
   'strideCols': frame.strideCols,
+  'visibleWidth': frame.visibleWidth,
+  'visibleHeight': frame.visibleHeight,
   'conversion': frame.conversion.index,
   'rotation': frame.rotation?.index,
   ...extra,
@@ -381,6 +420,8 @@ CameraFrame cameraFrameFromRpcMessage(Map message, Uint8List bytes) {
     width: message['width'] as int,
     height: message['height'] as int,
     strideCols: message['strideCols'] as int,
+    visibleWidth: message['visibleWidth'] as int?,
+    visibleHeight: message['visibleHeight'] as int?,
     conversion: CameraFrameConversion.values[message['conversion'] as int],
     rotation: rotationIndex == null
         ? null

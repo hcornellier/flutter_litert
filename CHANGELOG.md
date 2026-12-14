@@ -6,7 +6,8 @@ provider that bundles or downloads, verifies and caches model files, and the
 `download_models` command. Packages that carried their own copy of the core
 can now take it from flutter_litert (see
 [MIGRATING_MODEL_LOADING.md](MIGRATING_MODEL_LOADING.md)). No new
-dependency, and nothing in 4.4.0 changes.
+dependency and no breaking change. Camera frames of odd width or height are
+now packed instead of rejected (see Camera frames).
 
 ### Model loading
 
@@ -76,10 +77,30 @@ dependency, and nothing in 4.4.0 changes.
 
 ### Camera frames
 
+* **Odd frame sizes.** `packYuv420` and `prepareCameraFrame` no longer return
+  `null` for a YUV420 frame of odd width or height, which made detection
+  silently find nothing. The frame is packed one column or row larger, with
+  the last column or row repeated, because YUV420 colour conversion needs
+  even dimensions. This applies to every layout (NV12, NV21 and I420).
+  * `PackedYuv` and `CameraFrame` gain `visibleWidth` and `visibleHeight`,
+    the real size. They default to `width` and `height`, which stay the
+    packed size, so the packed byte length and `strideCols` keep their
+    meaning.
+  * `CameraFrame.decodePlan()` reports the visible size and sets
+    `hasStridePadding` for a padded YUV frame: crop the converted image to
+    the visible size.
+  * `cameraFrameRpcFields` and `cameraFrameFromRpcMessage` carry the visible
+    size. A message without it decodes as before.
 * **Android NV21 last chroma sample.** On a semi-planar Android frame, the V
   plane buffer ends one byte before the U sample of the last chroma pair, so
   that sample was packed as zero, giving the bottom-right 2x2 pixels the
   wrong colour. It is now read from the U plane.
+* **Desktop camera formats documented.** The README and doc comments now say
+  what each desktop platform delivers: BGRA on Linux and Windows, and on
+  macOS BGRA by default or 2-plane NV12 (`format.raw` 875704438) with
+  camera_desktop 2.1+ when `ImageFormatGroup.yuv420` is requested.
+  `prepareCameraFrameFromImage` decodes all of them. The NV12 frames, padded
+  rows included, take the same path as iOS frames.
 
 ## 4.4.0
 
