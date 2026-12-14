@@ -95,6 +95,81 @@ void main() {
       expect(plan.hasStridePadding, isFalse);
       expect(plan.order, CameraFrameDecodeOrder.colorConvertThenResizeRotate);
     });
+
+    test(
+      'odd-size YUV decodes the padded buffer and reports the real size',
+      () {
+        // packYuv420 pads a 5x3 frame to 6x4: the Mat is built from the packed
+        // size and cropped back to 5x3 after colour conversion.
+        final frame = CameraFrame(
+          bytes: Uint8List(6 * 4 * 3 ~/ 2),
+          width: 6,
+          height: 4,
+          strideCols: 6,
+          visibleWidth: 5,
+          visibleHeight: 3,
+          conversion: CameraFrameConversion.yuv2bgrNv12,
+        );
+
+        final plan = frame.decodePlan();
+
+        expect(plan.sourceLayout.rows, 6);
+        expect(plan.sourceLayout.cols, 6);
+        expect(plan.sourceLayout.format, PackedImageFormat.yuv420Nv12);
+        expect(plan.sourceLayout.byteLength, frame.bytes.length);
+        expect(plan.visibleWidth, 5);
+        expect(plan.visibleHeight, 3);
+        expect(plan.hasStridePadding, isTrue);
+        expect(plan.order, CameraFrameDecodeOrder.colorConvertThenResizeRotate);
+      },
+    );
+
+    test('YUV padded in one dimension only reports stride padding', () {
+      for (final (vw, vh) in [(5, 4), (6, 3)]) {
+        final plan = CameraFrame(
+          bytes: Uint8List(6 * 4 * 3 ~/ 2),
+          width: 6,
+          height: 4,
+          strideCols: 6,
+          visibleWidth: vw,
+          visibleHeight: vh,
+          conversion: CameraFrameConversion.yuv2bgrI420,
+        ).decodePlan();
+
+        expect(plan.visibleWidth, vw);
+        expect(plan.visibleHeight, vh);
+        expect(plan.hasStridePadding, isTrue, reason: '${vw}x$vh');
+      }
+    });
+
+    test('BGRA rows below the visible height report stride padding', () {
+      final plan = CameraFrame(
+        bytes: Uint8List(3 * 3 * 4),
+        width: 3,
+        height: 3,
+        strideCols: 3,
+        visibleHeight: 2,
+        conversion: CameraFrameConversion.bgra2bgr,
+      ).decodePlan();
+
+      expect(plan.sourceLayout.rows, 3);
+      expect(plan.visibleWidth, 3);
+      expect(plan.visibleHeight, 2);
+      expect(plan.hasStridePadding, isTrue);
+    });
+
+    test('visible size defaults to width and height', () {
+      final frame = CameraFrame(
+        bytes: Uint8List(2 * 3 * 4),
+        width: 3,
+        height: 2,
+        strideCols: 3,
+        conversion: CameraFrameConversion.bgra2bgr,
+      );
+
+      expect(frame.visibleWidth, 3);
+      expect(frame.visibleHeight, 2);
+    });
   });
 
   group('PackedYuv.sourceLayout', () {
@@ -112,6 +187,32 @@ void main() {
       expect(layout.cols, 4);
       expect(layout.channels, 1);
       expect(layout.format, PackedImageFormat.yuv420I420);
+      expect(layout.byteLength, packed.bytes.length);
+    });
+    test('visible size defaults to width and height', () {
+      final packed = PackedYuv(
+        bytes: Uint8List(4 * 2 * 3 ~/ 2),
+        layout: YuvLayout.nv12,
+        width: 4,
+        height: 2,
+      );
+
+      expect(packed.visibleWidth, 4);
+      expect(packed.visibleHeight, 2);
+    });
+
+    test('an odd-size pack covers the even-rounded buffer', () {
+      final packed = packYuv420(
+        width: 5,
+        height: 3,
+        y: (bytes: Uint8List(15), rowStride: 5, pixelStride: 1),
+        u: (bytes: Uint8List(12), rowStride: 6, pixelStride: 2),
+      )!;
+
+      final layout = packed.sourceLayout;
+
+      expect(layout.rows, 6);
+      expect(layout.cols, 6);
       expect(layout.byteLength, packed.bytes.length);
     });
   });

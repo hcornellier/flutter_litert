@@ -6,6 +6,8 @@ import 'package:flutter/services.dart' show DeviceOrientation;
 import 'package:flutter_litert/flutter_litert.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'yuv_frames.dart';
+
 /// Coverage for the camera-frame entry points that detector packages actually
 /// call: [prepareCameraFrame], [prepareCameraFrameFromImage] and
 /// [rotationForFrame].
@@ -140,18 +142,24 @@ void main() {
       expect(frame!.conversion, CameraFrameConversion.yuv2bgrI420);
     });
 
-    test('odd dimensions are rejected', () {
-      // YUV420 subsamples chroma by 2, so odd dimensions have no valid packing.
+    test('odd dimensions pad to even and keep the real size as visible', () {
       final frame = prepareCameraFrame(
         width: 5,
         height: 3,
         planes: [
           plane(rowStride: 5, pixelStride: 1, length: 15),
-          plane(rowStride: 5, pixelStride: 2, length: 8),
+          plane(rowStride: 6, pixelStride: 2, length: 12),
         ],
       );
 
-      expect(frame, isNull);
+      expect(frame, isNotNull);
+      expect(frame!.conversion, CameraFrameConversion.yuv2bgrNv12);
+      expect(frame.width, 6);
+      expect(frame.height, 4);
+      expect(frame.strideCols, 6);
+      expect(frame.visibleWidth, 5);
+      expect(frame.visibleHeight, 3);
+      expect(frame.bytes.length, 6 * 4 * 3 ~/ 2);
     });
   });
 
@@ -354,6 +362,187 @@ void main() {
           CameraFrameConversion.rgba2bgr,
           reason: '$label on Linux',
         );
+      }
+    });
+  });
+
+  group('prepareCameraFrameFromImage - YUV420 frames from camera plugins', () {
+    tearDown(() => debugDefaultTargetPlatformOverride = null);
+
+    /// [frame] as a `CameraImage` exposing [raw] as `format.raw`, with
+    /// [bytesPerPixel] reported per plane.
+    _FakeFormattedCameraImage image(
+      YuvTestFrame frame, {
+      required Object raw,
+      required List<int?> bytesPerPixel,
+    }) => _FakeFormattedCameraImage(
+      width: frame.width,
+      height: frame.height,
+      planes: [
+        for (int i = 0; i < frame.planes.length; i++)
+          _FakePlane(
+            frame.planes[i].bytes,
+            bytesPerRow: frame.planes[i].rowStride,
+            bytesPerPixel: bytesPerPixel[i],
+          ),
+      ],
+      format: _FakeImageFormat(raw),
+    );
+
+    /// Checks that [got] holds [frame]'s exact packing and reports [frame]'s
+    /// real size.
+    void expectDecoded(
+      CameraFrame? got,
+      YuvTestFrame frame,
+      CameraFrameConversion conversion,
+      String reason,
+    ) {
+      expect(got, isNotNull, reason: reason);
+      expect(got!.conversion, conversion, reason: reason);
+      expect(got.width, frame.packedWidth, reason: reason);
+      expect(got.height, frame.packedHeight, reason: reason);
+      expect(got.strideCols, frame.packedWidth, reason: reason);
+      expect(got.visibleWidth, frame.width, reason: reason);
+      expect(got.visibleHeight, frame.height, reason: reason);
+      expect(got.bytes, frame.expectedPacked(), reason: reason);
+
+      final plan = got.decodePlan();
+      expect(plan.visibleWidth, frame.width, reason: reason);
+      expect(plan.visibleHeight, frame.height, reason: reason);
+      expect(
+        plan.hasStridePadding,
+        frame.width.isOdd || frame.height.isOdd,
+        reason: reason,
+      );
+    }
+
+    test('camera_desktop 2.1 macOS NV12 (420v, padded rows)', () {
+      // camera_desktop 2.1+ with ImageFormatGroup.yuv420 on macOS: format.raw
+      // 875704438, Y plane with bytesPerPixel 1 and CbCr plane with
+      // bytesPerPixel 2, each bytesPerRow * rows long, rows padded by
+      // CoreVideo. Decoding must not depend on the host platform.
+      const sizes = [(640, 480), (1280, 720), (641, 481), (3, 3)];
+      for (final (w, h) in sizes) {
+        for (final extra in [0, 64]) {
+          final frame = YuvTestFrame(
+            layout: YuvLayout.nv12,
+            width: w,
+            height: h,
+            yRowStride: align64(w) + extra,
+            chromaRowStride: align64(w + (w & 1)) + extra,
+            seed: w + h + extra,
+          );
+          expect(
+            frame.planes[1].bytes.length,
+            frame.chromaRowStride * ((h + 1) ~/ 2),
+          );
+          for (final platform in [
+            TargetPlatform.macOS,
+            TargetPlatform.linux,
+            TargetPlatform.windows,
+          ]) {
+            debugDefaultTargetPlatformOverride = platform;
+            expectDecoded(
+              prepareCameraFrameFromImage(
+                image(frame, raw: 875704438, bytesPerPixel: [1, 2]),
+              ),
+              frame,
+              CameraFrameConversion.yuv2bgrNv12,
+              '${w}x$h, row padding +$extra, $platform',
+            );
+          }
+        }
+      }
+    });
+
+    test('camera_avfoundation iOS NV12 (420v, null bytesPerPixel)', () {
+      // camera_avfoundation reports no bytesPerPixel and passes each plane
+      // as bytesPerRow * plane height bytes.
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      for (final (w, h) in [(1920, 1080), (1280, 720), (641, 481)]) {
+        final frame = YuvTestFrame(
+          layout: YuvLayout.nv12,
+          width: w,
+          height: h,
+          yRowStride: align64(w),
+          chromaRowStride: align64(w + (w & 1)),
+        );
+        expectDecoded(
+          prepareCameraFrameFromImage(
+            image(frame, raw: 875704438, bytesPerPixel: [null, null]),
+          ),
+          frame,
+          CameraFrameConversion.yuv2bgrNv12,
+          '${w}x$h',
+        );
+      }
+    });
+
+    test('Android YUV_420_888, semi-planar (NV21) and planar (I420)', () {
+      // format.raw 35 (ImageFormat.YUV_420_888). Each plane buffer ends at
+      // its last sample, so the semi-planar V plane stops one byte before the
+      // final U sample.
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      for (final (w, h) in [(640, 480), (641, 481), (3, 3)]) {
+        for (final (layout, conversion, chromaBpp) in [
+          (YuvLayout.nv21, CameraFrameConversion.yuv2bgrNv21, 2),
+          (YuvLayout.i420, CameraFrameConversion.yuv2bgrI420, 1),
+        ]) {
+          final frame = YuvTestFrame(
+            layout: layout,
+            width: w,
+            height: h,
+            yRowStride: align64(w),
+            chromaRowStride: align64(w),
+          );
+          expectDecoded(
+            prepareCameraFrameFromImage(
+              image(frame, raw: 35, bytesPerPixel: [1, chromaBpp, chromaBpp]),
+            ),
+            frame,
+            conversion,
+            '${layout.name} ${w}x$h',
+          );
+        }
+      }
+    });
+
+    test('camera_desktop BGRA and RGBA single plane is unchanged', () {
+      // The default on every desktop platform: one 4-channel plane, decoded
+      // in place with no copy and no change of size.
+      for (final (raw, conversion) in [
+        ('BGRA', CameraFrameConversion.bgra2bgr),
+        ('RGBA', CameraFrameConversion.rgba2bgr),
+      ]) {
+        for (final (w, h, rowBytes) in [
+          (640, 480, 640 * 4),
+          (641, 481, align64(641 * 4)),
+        ]) {
+          final bytes = Uint8List(rowBytes * h);
+          final frame = prepareCameraFrameFromImage(
+            _FakeFormattedCameraImage(
+              width: w,
+              height: h,
+              planes: [
+                _FakePlane(bytes, bytesPerRow: rowBytes, bytesPerPixel: 4),
+              ],
+              format: _FakeImageFormat(raw),
+            ),
+          )!;
+          final plan = frame.decodePlan();
+          final reason = '$raw ${w}x$h';
+
+          expect(frame.conversion, conversion, reason: reason);
+          expect(identical(frame.bytes, bytes), isTrue, reason: reason);
+          expect(frame.width, w, reason: reason);
+          expect(frame.height, h, reason: reason);
+          expect(frame.strideCols, rowBytes ~/ 4, reason: reason);
+          expect(frame.visibleWidth, w, reason: reason);
+          expect(frame.visibleHeight, h, reason: reason);
+          expect(plan.visibleWidth, w, reason: reason);
+          expect(plan.visibleHeight, h, reason: reason);
+          expect(plan.hasStridePadding, rowBytes != w * 4, reason: reason);
+        }
       }
     });
   });

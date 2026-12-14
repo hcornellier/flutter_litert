@@ -41,7 +41,11 @@ enum YuvLayout {
 /// native colour-conversion routine.
 ///
 /// The [bytes] buffer has length `width * height * 3 ~/ 2` and is laid out as
-/// described by [layout]. [width] and [height] refer to the luma (Y) plane.
+/// described by [layout]. [width] and [height] refer to the packed luma (Y)
+/// plane, which [packYuv420] always makes even-sized: a frame with an odd
+/// width or height gets one extra column or row, and [visibleWidth] and
+/// [visibleHeight] give the frame's real size. Crop the decoded image to
+/// that size when it differs from [width] x [height].
 class PackedYuv {
   /// Packed YUV bytes (Y plane first, chroma layout per [layout]).
   final Uint8List bytes;
@@ -49,18 +53,31 @@ class PackedYuv {
   /// Memory layout of [bytes].
   final YuvLayout layout;
 
-  /// Luma plane width, in pixels.
+  /// Packed luma plane width, in pixels.
   final int width;
 
-  /// Luma plane height, in pixels.
+  /// Packed luma plane height, in pixels.
   final int height;
 
+  /// Width of the camera frame inside the packed buffer, in pixels. Equals
+  /// [width], or `width - 1` when the frame's width is odd.
+  final int visibleWidth;
+
+  /// Height of the camera frame inside the packed buffer, in pixels. Equals
+  /// [height], or `height - 1` when the frame's height is odd.
+  final int visibleHeight;
+
+  /// Creates a packed YUV buffer description. [visibleWidth] and
+  /// [visibleHeight] default to [width] and [height].
   const PackedYuv({
     required this.bytes,
     required this.layout,
     required this.width,
     required this.height,
-  });
+    int? visibleWidth,
+    int? visibleHeight,
+  }) : visibleWidth = visibleWidth ?? width,
+       visibleHeight = visibleHeight ?? height;
 
   /// Source layout for reconstructing this packed YUV buffer in an image
   /// backend.
@@ -83,7 +100,8 @@ class PackedYuv {
 /// Auto-detects the source layout based on the plane count and the U plane's
 /// `YuvPlane.pixelStride`:
 ///
-/// - **2 planes: NV12.** iOS `AVFoundation` default.
+/// - **2 planes: NV12.** iOS `AVFoundation` default, and macOS with
+///   camera_desktop 2.1+ when `ImageFormatGroup.yuv420` is requested.
 /// - **3 planes, U pixelStride 2: NV21.** Most Android devices (semi-planar);
 ///   the V plane's buffer is used as the VU-interleaved region start. Its
 ///   last U sample, which that buffer stops one byte short of, is read from
@@ -91,6 +109,13 @@ class PackedYuv {
 /// - **3 planes, U pixelStride 1: I420.** Planar Android.
 ///
 /// Row-stride padding is stripped so the returned buffer is tightly packed.
+///
+/// YUV420 shares one chroma sample between each 2x2 block of luma, so a
+/// frame with an odd [width] or [height] is packed at the next even size:
+/// its last luma column or row is repeated once, and its chroma planes
+/// already hold the `(n + 1) ~/ 2` samples per row and column that cover
+/// it. The result reports the frame's real size as [PackedYuv.visibleWidth]
+/// and [PackedYuv.visibleHeight]; crop the decoded image to it.
 ///
 /// Typical usage with opencv_dart:
 /// ```dart
@@ -126,13 +151,13 @@ class PackedYuv {
 /// yuvMat.dispose();
 /// ```
 ///
-/// Returns null for unsupported shapes (non-positive or odd [width] or
-/// [height]).
+/// Returns null for unsupported shapes (non-positive [width] or [height]).
 ///
 /// [into] optionally receives the packed bytes instead of allocating a
 /// fresh buffer, which matters in per-frame camera loops: a 720p pack
 /// otherwise allocates and zero-fills ~1.4 MB per call. Its length must be
-/// exactly `width * height * 3 ~/ 2` (throws [ArgumentError] otherwise).
+/// exactly `w * h * 3 ~/ 2`, where `w` and `h` are [width] and [height]
+/// rounded up to even (throws [ArgumentError] otherwise).
 /// Every byte is written (truncated source planes zero-fill their tail),
 /// so a reused buffer needs no clearing and the output is byte-identical
 /// to the allocating form.
@@ -144,17 +169,19 @@ PackedYuv? packYuv420({
   YuvPlane? v,
   Uint8List? into,
 }) {
-  if (width <= 0 || height <= 0 || (width & 1) != 0 || (height & 1) != 0) {
-    return null;
-  }
+  if (width <= 0 || height <= 0) return null;
 
-  final int ySize = width * height;
-  final int uvSize = width * (height ~/ 2);
+  final int packedWidth = width + (width & 1);
+  final int packedHeight = height + (height & 1);
+  final int uvRows = packedHeight ~/ 2;
+  final int ySize = packedWidth * packedHeight;
+  final int uvSize = packedWidth * uvRows;
   if (into != null && into.length != ySize + uvSize) {
     throw ArgumentError.value(
       into.length,
       'into.length',
-      'Expected ${ySize + uvSize} bytes for ${width}x$height YUV420.',
+      'Expected ${ySize + uvSize} bytes for ${packedWidth}x$packedHeight '
+          'YUV420.',
     );
   }
   final Uint8List out = into ?? Uint8List(ySize + uvSize);
@@ -166,23 +193,36 @@ PackedYuv? packYuv420({
     rows: height,
     dst: out,
     dstOffset: 0,
+    dstStride: packedWidth,
   );
+  if (packedWidth != width) {
+    for (int r = 0; r < height; r++) {
+      final int end = r * packedWidth + width;
+      out[end] = out[end - 1];
+    }
+  }
+  if (packedHeight != height) {
+    final int last = (height - 1) * packedWidth;
+    out.setRange(last + packedWidth, ySize, out, last);
+  }
 
   if (v == null) {
     // 2-plane NV12: planes[1] is the UV-interleaved chroma region.
     _copyPlaneRows(
       src: u.bytes,
       srcStride: u.rowStride,
-      rowBytes: width,
-      rows: height ~/ 2,
+      rowBytes: packedWidth,
+      rows: uvRows,
       dst: out,
       dstOffset: ySize,
     );
     return PackedYuv(
       bytes: out,
       layout: YuvLayout.nv12,
-      width: width,
-      height: height,
+      width: packedWidth,
+      height: packedHeight,
+      visibleWidth: width,
+      visibleHeight: height,
     );
   }
 
@@ -192,29 +232,31 @@ PackedYuv? packYuv420({
     _copyPlaneRows(
       src: v.bytes,
       srcStride: v.rowStride,
-      rowBytes: width,
-      rows: height ~/ 2,
+      rowBytes: packedWidth,
+      rows: uvRows,
       dst: out,
       dstOffset: ySize,
     );
     // The V plane ends at its last V sample, one byte before the U sample
     // that completes the final VU pair. Read that U from the U plane.
-    final int lastU = (height ~/ 2 - 1) * u.rowStride + width - 2;
-    final int lastUInV = (height ~/ 2 - 1) * v.rowStride + width - 1;
+    final int lastU = (uvRows - 1) * u.rowStride + packedWidth - 2;
+    final int lastUInV = (uvRows - 1) * v.rowStride + packedWidth - 1;
     if (lastUInV >= v.bytes.length && lastU < u.bytes.length) {
       out[ySize + uvSize - 1] = u.bytes[lastU];
     }
     return PackedYuv(
       bytes: out,
       layout: YuvLayout.nv21,
-      width: width,
-      height: height,
+      width: packedWidth,
+      height: packedHeight,
+      visibleWidth: width,
+      visibleHeight: height,
     );
   }
 
   // Planar I420.
-  final int uvWidth = width ~/ 2;
-  final int uvHeight = height ~/ 2;
+  final int uvWidth = packedWidth ~/ 2;
+  final int uvHeight = uvRows;
   _copyPlaneRows(
     src: u.bytes,
     srcStride: u.rowStride,
@@ -234,8 +276,10 @@ PackedYuv? packYuv420({
   return PackedYuv(
     bytes: out,
     layout: YuvLayout.i420,
-    width: width,
-    height: height,
+    width: packedWidth,
+    height: packedHeight,
+    visibleWidth: width,
+    visibleHeight: height,
   );
 }
 
@@ -246,10 +290,12 @@ void _copyPlaneRows({
   required int rows,
   required Uint8List dst,
   required int dstOffset,
+  int? dstStride,
 }) {
+  final int dStride = dstStride ?? rowBytes;
   // Truncated sources zero-fill the uncopied tail so output is identical
   // whether dst is freshly allocated (already zero) or a reused buffer.
-  if (srcStride == rowBytes) {
+  if (srcStride == rowBytes && dStride == rowBytes) {
     final int total = rowBytes * rows;
     final int copy = total <= src.length ? total : src.length;
     dst.setRange(dstOffset, dstOffset + copy, src);
@@ -260,9 +306,9 @@ void _copyPlaneRows({
   }
   for (int r = 0; r < rows; r++) {
     final int sStart = r * srcStride;
-    final int dStart = dstOffset + r * rowBytes;
+    final int dStart = dstOffset + r * dStride;
     if (sStart >= src.length) {
-      dst.fillRange(dStart, dstOffset + rows * rowBytes, 0);
+      dst.fillRange(dStart, dstOffset + rows * dStride, 0);
       return;
     }
     final int available = src.length - sStart;

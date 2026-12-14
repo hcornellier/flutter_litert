@@ -1744,9 +1744,9 @@ CameraController.startImageStream
 
 | Helper | Purpose |
 |---|---|
-| `prepareCameraFrame(...)` | Packs planes into a backend-neutral `CameraFrame`. No copy on the desktop path. |
+| `prepareCameraFrame(...)` | Packs planes into a backend-neutral `CameraFrame`. No copy for a single-plane BGRA/RGBA frame. |
 | `prepareCameraFrameFromImage(obj)` | Same, accepting any `CameraImage`-shaped object (`width`, `height`, `planes`), so this package needs no `camera` dependency. |
-| `CameraFrame.decodePlan()` | Backend-neutral decode instructions: colour conversion, rotation, stride padding, and operation order. |
+| `CameraFrame.decodePlan()` | Backend-neutral decode instructions: colour conversion, rotation, stride padding, visible size, and operation order. |
 | `rotationForFrame(...)` | Upright rotation from sensor orientation, device orientation, and lens direction. |
 | `detectionSize(...)` | Post-rotation, post-downscale size. This is the coordinate space your results live in. |
 | `FrameThrottle` | Single-slot gate; drops frames arriving while one is still processing. |
@@ -1863,6 +1863,11 @@ This is the pattern the detector packages use: colour conversion and rotation
 happen **inside** the detection isolate, so the UI thread never touches image
 data.
 
+A YUV frame of odd width or height is packed one column or row larger, with the
+last column or row repeated, because YUV420 colour conversion needs even
+dimensions. `plan.visibleWidth` and `plan.visibleHeight` keep the real size and
+`plan.hasStridePadding` is true: crop the converted image to the visible size.
+
 ### Drawing the overlay
 
 The preview is cover-fitted, so it is cropped rather than letterboxed, and the
@@ -1905,13 +1910,16 @@ dependencies:
   camera_desktop: ^2.0.0   # Windows, macOS, Linux streaming
 ```
 
-Desktop frames arrive as a single 4-channel plane. `prepareCameraFrameFromImage`
-reads its byte order from `CameraImage.format.raw`, so it decodes both
-camera_desktop 2.x (BGRA on every platform) and 1.x (RGBA on Linux and Windows)
-correctly without an `isBgra` argument.
+Linux and Windows frames arrive as a single 4-channel BGRA plane, and so do
+macOS frames by default. On macOS, camera_desktop 2.1+ delivers 2-plane NV12
+(`format.raw` 875704438, the `420v` pixel format) instead when the
+`CameraController` asks for `ImageFormatGroup.yuv420`.
+`prepareCameraFrameFromImage` decodes all of these. It reads a single plane's
+byte order from `CameraImage.format.raw`, so camera_desktop 1.x (RGBA on Linux
+and Windows) decodes correctly too, without an `isBgra` argument.
 
 On Android, set `imageFormatGroup: ImageFormatGroup.yuv420` on the
-`CameraController` to prevent a JPEG fallback. It is ignored on desktop.
+`CameraController` to prevent a JPEG fallback.
 
 ### Working demos
 
