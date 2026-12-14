@@ -74,6 +74,13 @@ dependency, and nothing in 4.4.0 changes.
   `cronet_http` and `background_downloader` (system proxy, Wi-Fi only,
   background downloads).
 
+### Camera frames
+
+* **Android NV21 last chroma sample.** On a semi-planar Android frame, the V
+  plane buffer ends one byte before the U sample of the last chroma pair, so
+  that sample was packed as zero, giving the bottom-right 2x2 pixels the
+  wrong colour. It is now read from the U plane.
+
 ## 4.4.0
 
 Moves every native platform to LiteRT 2.4.1 and TensorFlow Lite 2.22.0, and

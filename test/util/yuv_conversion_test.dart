@@ -189,5 +189,26 @@ void main() {
         throwsArgumentError,
       );
     });
+
+    test('NV21 reads the final U sample from the U plane', () {
+      // Android's V plane ends at its last V sample, one byte before the U
+      // sample that completes the last VU pair, so that U must come from the
+      // U plane. 4x4 frame, chroma memory V0 U0 V1 U1 / V2 U2 V3 U3.
+      const w = 4, h = 4;
+      final vu = Uint8List.fromList([200, 100, 201, 101, 202, 102, 203, 103]);
+      final packed = packYuv420(
+        width: w,
+        height: h,
+        y: (bytes: Uint8List(w * h), rowStride: w, pixelStride: 1),
+        u: (bytes: Uint8List.sublistView(vu, 1), rowStride: w, pixelStride: 2),
+        v: (
+          bytes: Uint8List.sublistView(vu, 0, vu.length - 1),
+          rowStride: w,
+          pixelStride: 2,
+        ),
+      )!;
+
+      expect(packed.bytes.sublist(w * h), vu);
+    });
   });
 }
