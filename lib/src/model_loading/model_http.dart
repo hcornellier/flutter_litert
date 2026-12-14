@@ -106,6 +106,52 @@ abstract interface class ModelRangeFetcher implements ModelFetcher {
   Future<ModelFetchResponse> getFrom(Uri uri, int start);
 }
 
+/// A [ModelRangeFetcher] that also sends `If-Range` with a continued
+/// request and reports the validator of every answer
+/// ([ModelValidatedResponse]). The built-in native fetcher is one.
+///
+/// A download continued after an app restart asks for the rest with the
+/// validator the first answer carried, so a server whose file changed
+/// meanwhile sends the whole new file (200) instead of the rest of it.
+/// Not exported: a custom fetcher continues without `If-Range`, and the
+/// SHA-256 check still rejects a file put together from two versions.
+abstract interface class ModelValidatingFetcher implements ModelRangeFetcher {
+  /// Starts a GET of [uri] from byte [start], with `If-Range: [ifRange]`
+  /// when [start] is above 0 and [ifRange] is not null.
+  Future<ModelFetchResponse> getFromIfRange(
+    Uri uri,
+    int start,
+    String? ifRange,
+  );
+}
+
+/// A [ModelFetchResponse] of a [ModelValidatingFetcher], with the
+/// response's validator.
+class ModelValidatedResponse extends ModelFetchResponse {
+  /// Creates a response.
+  const ModelValidatedResponse({
+    required super.statusCode,
+    required super.body,
+    super.contentLength,
+    super.rangeStart,
+    this.validator,
+  });
+
+  /// The strong `ETag` of the answer, else its `Last-Modified` date, else
+  /// null: what a later `If-Range` sends.
+  final String? validator;
+}
+
+/// The `If-Range` validator of an answer with the headers [etag] and
+/// [lastModified]: a strong entity tag, else the date, else null. A weak
+/// tag (`W/"..."`) never matches in `If-Range`, so it is not used.
+String? ifRangeValidator(String? etag, String? lastModified) {
+  final tag = etag?.trim();
+  if (tag != null && tag.startsWith('"') && tag.length > 1) return tag;
+  final date = lastModified?.trim();
+  return date == null || date.isEmpty ? null : date;
+}
+
 /// The first byte offset in an HTTP `Content-Range: bytes <first>-<last>/<size>`
 /// header, or null when [header] is null or not of that form.
 int? parseContentRangeStart(String? header) {

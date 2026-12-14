@@ -261,9 +261,12 @@ void main() {
           message: 'the connection was cut before the file was complete',
         ),
       );
-      // 20 resumes for free, then the one attempt is used up.
+      // 20 resumes for free, then the one attempt is used up. What arrived
+      // stays in the resumable part, for the next try to continue.
       expect(server.requests, hasLength(21));
-      expect(folder().where((f) => f.endsWith('.part')), isEmpty);
+      expect(folder().where((f) => f.endsWith('.part')), [
+        matches(RegExp(r'^big\.bin\.[0-9a-f]{16}\.part$')),
+      ]);
       try {
         await models.loadFile(bigName);
       } on BigModelException catch (e) {

@@ -1,9 +1,10 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
 import 'model_app_folder.dart';
-import 'model_fetch.dart' show ModelPartSink;
+import 'model_fetch.dart' show ModelPartSink, ModelResumablePartSink;
 import 'model_sha256.dart';
 import 'model_windows_version.dart';
 
@@ -107,6 +108,166 @@ class ModelCache {
     final raf = await part.open(mode: FileMode.write);
     _openParts.add(part.path);
     return _FileSink(part, raf);
+  }
+
+  /// The `.part` file of [fileName] that outlives the app, open for
+  /// writing after the bytes it already holds, or null when another
+  /// download (in this or another process) holds it.
+  ///
+  /// It is named `<fileName>.<first 16 hex digits of sha256>.part`, so a
+  /// new version of the file in the manifest never continues an old one,
+  /// and a small `<part>.json` next to it records the source and server
+  /// validator of its bytes ([ModelResumablePartSink.origin]). Bytes
+  /// recorded for another [sha256] or [size], bytes with no record, and a
+  /// file longer than [size] are dropped.
+  ///
+  /// Only one holder at a time: the record file is locked exclusively for
+  /// as long as the part is open. The operating system drops the lock of a
+  /// process that dies, so a part left by a killed app is free again, and
+  /// it has finished writing it.
+  Future<ModelResumablePartSink?> openResumablePart(
+    String fileName, {
+    required String sha256,
+    required int size,
+  }) async {
+    final directory = await _resolveDirectory();
+    await directory.create(recursive: true);
+    final target = await _file(fileName);
+    final sha = sha256.toLowerCase();
+    final part = File('${target.path}.${sha.substring(0, 16)}.part');
+    if (_heldResumables.contains(part.path)) return null;
+    final record = File('${part.path}$_recordSuffix');
+    final lock = await _lockRecord(record);
+    if (lock == null) return null;
+    final (recordFile, recorded) = lock;
+    try {
+      final url = recorded['url'];
+      final uri = url is String ? Uri.tryParse(url) : null;
+      final validator = recorded['validator'];
+      final origin =
+          uri != null &&
+              recorded['sha256'] == sha &&
+              recorded['size'] == size &&
+              (validator == null || validator is String)
+          ? (uri: uri, validator: validator as String?)
+          : null;
+      final raf = await part.open(mode: FileMode.append);
+      try {
+        var length = await raf.length();
+        if (origin == null || length > size) {
+          await raf.truncate(0);
+          length = 0;
+        }
+        await raf.setPosition(length);
+        final sink = _ResumablePart(
+          part,
+          raf,
+          length,
+          recordFile,
+          record,
+          sha,
+          size,
+          length == 0 ? null : origin,
+        );
+        await sink._writeRecord();
+        _openParts.add(part.path);
+        _heldResumables.add(part.path);
+        return sink;
+      } catch (_) {
+        await raf.close();
+        rethrow;
+      }
+    } catch (_) {
+      await _releaseRecord(recordFile, record, delete: false);
+      rethrow;
+    }
+  }
+
+  /// The resumable parts this isolate holds, from [openResumablePart] until
+  /// they are kept, discarded or finished.
+  static final Set<String> _heldResumables = {};
+
+  /// The suffix of the record next to a resumable part: `<part>.json`.
+  static const String _recordSuffix = '.json';
+
+  /// Where the lock of a record file sits: one byte far past its content,
+  /// so on Windows (where a lock is mandatory) the content stays readable.
+  static const int _lockAt = 1 << 30;
+
+  /// This isolate's name in the record it holds. A lock belongs to a whole
+  /// process on Android, iOS, macOS and Linux, so another isolate of the
+  /// same process gets it too; the owner written in the record tells them
+  /// apart.
+  static final String _owner = '$pid ${_random.nextInt(1 << 32)}';
+
+  /// Opens and locks [record], and returns it with its content. Null when
+  /// another process holds the lock, or another isolate of this process
+  /// owns the record.
+  static Future<(RandomAccessFile, Map<String, Object?>)?> _lockRecord(
+    File record,
+  ) async {
+    final RandomAccessFile raf;
+    try {
+      raf = await record.open(mode: FileMode.append);
+    } on FileSystemException {
+      return null;
+    }
+    try {
+      await raf.lock(FileLock.exclusive, _lockAt, _lockAt + 1);
+    } on FileSystemException {
+      await raf.close();
+      return null;
+    }
+    Map<String, Object?> content = const {};
+    try {
+      await raf.setPosition(0);
+      final bytes = await raf.read(await raf.length());
+      final decoded = jsonDecode(utf8.decode(bytes, allowMalformed: true));
+      if (decoded is Map<String, Object?>) content = decoded;
+    } on FormatException {
+      // Cut short by a crash: no usable record.
+    } on FileSystemException {
+      // Unreadable: no usable record.
+    }
+    final owner = content['owner'];
+    if (owner is String &&
+        owner != _owner &&
+        owner.split(' ').first == '$pid') {
+      // Another isolate of this process. Closing drops this process's lock
+      // (POSIX locks are per process), which only matters should a third
+      // process race for the same file at the same moment; the SHA-256
+      // check still catches a file written twice at once.
+      await raf.close();
+      return null;
+    }
+    return (raf, content);
+  }
+
+  /// Unlocks and closes [raf], the open [record], deleting it with
+  /// [delete] (after closing it: Windows cannot delete an open file).
+  static Future<void> _releaseRecord(
+    RandomAccessFile raf,
+    File record, {
+    required bool delete,
+  }) async {
+    try {
+      await raf.close();
+    } on FileSystemException {
+      // Closed already.
+    }
+    if (delete) await _deleteQuietly(record);
+  }
+
+  /// Deletes the resumable part at [partPath] and its record when no
+  /// download holds them. Returns whether they were deleted.
+  static Future<bool> _removeResumable(String partPath) async {
+    if (_heldResumables.contains(partPath)) return false;
+    final record = File('$partPath$_recordSuffix');
+    final lock = await _lockRecord(record);
+    if (lock == null) return false;
+    await _deleteQuietly(File(partPath));
+    await _releaseRecord(lock.$1, record, delete: true);
+    return true;
   }
 
   /// Moves the verified file at [path] into place as [fileName] and stamps
@@ -216,16 +377,52 @@ class ModelCache {
   /// open ones are skipped, and another process's live download writes to
   /// its file far more often than [age] (a download that stalls for longer
   /// than its timeout fails).
-  Future<int> removeStaleParts(String fileName, Duration age) async {
+  ///
+  /// The resumable part ([openResumablePart]) for [sha256] is kept for
+  /// [resumableAge] (default: [age]); a resumable part of any other
+  /// version of the file can never be continued and goes at once. One that
+  /// a download holds is never deleted.
+  Future<int> removeStaleParts(
+    String fileName,
+    Duration age, {
+    String? sha256,
+    Duration? resumableAge,
+  }) async {
     final directory = await _resolveDirectory();
     final separator = Platform.pathSeparator;
     final names = {fileName};
+    final current = sha256 == null
+        ? null
+        : '$fileName.${sha256.toLowerCase().substring(0, 16)}.part';
+    final resumables = <String>{};
     var removed = 0;
     try {
       await for (final entity in directory.list(followLinks: false)) {
         if (entity is! File) continue;
         final path = entity.path;
         final name = path.substring(path.lastIndexOf(separator) + 1);
+        final resumable = _resumablePartOf(name, names);
+        if (resumable != null) {
+          final partPath = '${directory.path}$separator$resumable';
+          if (!resumables.add(partPath)) continue;
+          if (resumable == current) {
+            try {
+              // The part's own time: its record is written once, at the
+              // start, and the part at every write.
+              final part = File(partPath);
+              final modified = await part.exists()
+                  ? (await part.stat()).modified
+                  : (await entity.stat()).modified;
+              if (DateTime.now().difference(modified) < (resumableAge ?? age)) {
+                continue;
+              }
+            } on FileSystemException {
+              continue;
+            }
+          }
+          if (await _removeResumable(partPath)) removed++;
+          continue;
+        }
         if (!_isPartOf(name, names) || _openParts.contains(path)) continue;
         try {
           final modified = (await entity.stat()).modified;
@@ -252,8 +449,9 @@ class ModelCache {
 
   /// Removes the files named [fileNames], their verification stamps and the
   /// `.part` files a write of one of them left behind
-  /// (`<name>.<pid>.<suffix>.part`, after a crash). A `.part` file this
-  /// process is still writing is left alone.
+  /// (`<name>.<pid>.<suffix>.part`, after a crash), with the resumable
+  /// `<name>.<sha>.part` files and their `.part.json` records. A `.part`
+  /// file a download is still writing is left alone.
   ///
   /// Nothing else in the folder is touched: it may be the app's own folder
   /// (passed as `cacheDirectory:`) or hold another package's files.
@@ -331,6 +529,17 @@ class ModelCache {
         final path = entity.path;
         final name = path.substring(path.lastIndexOf(separator) + 1);
         if (_openParts.contains(path)) continue;
+        final resumable = _resumablePartOf(name, names);
+        if (resumable != null) {
+          final partPath = '${directory.path}$separator$resumable';
+          if (_heldResumables.contains(partPath)) continue;
+          try {
+            await _removeResumable(partPath);
+          } on FileSystemException {
+            // In use: left for the next clear.
+          }
+          continue;
+        }
         if (names.contains(name) ||
             _isPartOf(name, names) ||
             _isStampOf(name, names)) {
@@ -353,6 +562,24 @@ class ModelCache {
   static bool _isPartOf(String name, Set<String> names) {
     final match = _partSuffix.firstMatch(name);
     return match != null && names.contains(name.substring(0, match.start));
+  }
+
+  /// The shape of a resumable part and its record:
+  /// `.<16 hex digits>.part` and `.<16 hex digits>.part.json`.
+  static final RegExp _resumableSuffix = RegExp(
+    r'\.[0-9a-f]{16}\.part(\.json)?$',
+  );
+
+  /// The name of the resumable part [name] is (or is the record of) for
+  /// one of [names], or null.
+  static String? _resumablePartOf(String name, Set<String> names) {
+    final match = _resumableSuffix.firstMatch(name);
+    if (match == null || !names.contains(name.substring(0, match.start))) {
+      return null;
+    }
+    return match.group(1) == null
+        ? name
+        : name.substring(0, name.length - _recordSuffix.length);
   }
 
   static bool _isStampOf(String name, Set<String> names) =>
@@ -408,7 +635,7 @@ class ModelCache {
 /// more) made the heap of a fast download grow by about 100 MB before the
 /// garbage collector caught up, against about 40 MB this way.
 class _FileSink implements ModelPartSink {
-  _FileSink(this._file, this._raf);
+  _FileSink(this._file, this._raf, [this._length = 0]);
 
   static const int _bufferBytes = 1 << 20;
 
@@ -416,7 +643,7 @@ class _FileSink implements ModelPartSink {
   final RandomAccessFile _raf;
   final Uint8List _buffer = Uint8List(_bufferBytes);
   int _buffered = 0;
-  int _length = 0;
+  int _length;
   bool _closed = false;
 
   @override
@@ -487,5 +714,112 @@ class _FileSink implements ModelPartSink {
       // Closing failed (a full disk); delete it anyway.
     }
     await ModelCache._deleteQuietly(_file);
+  }
+}
+
+/// The resumable part of [ModelCache.openResumablePart]: a [_FileSink] that
+/// starts after the bytes the file holds, and holds the lock of its record
+/// until it is closed.
+class _ResumablePart extends _FileSink implements ModelResumablePartSink {
+  _ResumablePart(
+    super._file,
+    super._raf,
+    super._length,
+    this._recordRaf,
+    this._record,
+    this._sha256,
+    this._size,
+    this._origin,
+  );
+
+  final RandomAccessFile _recordRaf;
+  final File _record;
+  final String _sha256;
+  final int _size;
+  ({Uri uri, String? validator})? _origin;
+  bool _released = false;
+
+  @override
+  ({Uri uri, String? validator})? get origin => _origin;
+
+  @override
+  Future<ModelSha256> hashHeld() async {
+    final hash = ModelSha256();
+    final held = _length - _buffered;
+    final chunk = Uint8List(1 << 20);
+    await _raf.setPosition(0);
+    var at = 0;
+    while (at < held) {
+      final count = await _raf.readInto(
+        chunk,
+        0,
+        held - at < chunk.length ? held - at : chunk.length,
+      );
+      if (count == 0) break;
+      hash.add(Uint8List.sublistView(chunk, 0, count));
+      at += count;
+    }
+    await _raf.setPosition(held);
+    return hash;
+  }
+
+  @override
+  Future<void> recordStart(Uri uri, String? validator) async {
+    _origin = (uri: uri, validator: validator);
+    await _writeRecord();
+  }
+
+  /// Writes the record: the owner while open, and the origin of the bytes.
+  Future<void> _writeRecord({bool owned = true}) async {
+    final origin = _origin;
+    final content = jsonEncode({
+      if (owned) 'owner': ModelCache._owner,
+      'sha256': _sha256,
+      'size': _size,
+      if (origin != null) 'url': origin.uri.toString(),
+      if (origin != null) 'validator': origin.validator,
+    });
+    await _recordRaf.truncate(0);
+    await _recordRaf.setPosition(0);
+    await _recordRaf.writeString(content);
+    await _recordRaf.flush();
+  }
+
+  @override
+  Future<void> keep() async {
+    try {
+      await close();
+    } finally {
+      await _release(keep: _length > 0);
+    }
+  }
+
+  @override
+  Future<void> discard() async {
+    await super.discard();
+    await _release(keep: false);
+  }
+
+  @override
+  Future<void> finish() async {
+    await close();
+    await _release(keep: false);
+  }
+
+  Future<void> _release({required bool keep}) async {
+    if (_released) return;
+    _released = true;
+    ModelCache._heldResumables.remove(_file.path);
+    if (keep) {
+      try {
+        await _writeRecord(owned: false);
+      } on FileSystemException {
+        // The owner stays recorded; a later run with this process id takes
+        // the part for another isolate's and downloads into its own.
+      }
+    } else {
+      await ModelCache._deleteQuietly(_file);
+    }
+    await ModelCache._releaseRecord(_recordRaf, _record, delete: !keep);
   }
 }

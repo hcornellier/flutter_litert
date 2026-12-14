@@ -164,6 +164,13 @@ abstract class ModelProvider {
   /// same file starts.
   static const Duration _stalePartAge = Duration(hours: 1);
 
+  /// How long the resumable `.part` file of a download that did not finish
+  /// is kept for a later run to continue. Long enough for an app that is
+  /// opened again only days later (or waits for Wi-Fi) to keep what it has;
+  /// it holds at most one partial copy per file version, so nothing piles
+  /// up meanwhile, and a part for an older version goes at once.
+  static const Duration _resumablePartAge = Duration(days: 7);
+
   /// Whether downloads stream into files (every native platform) rather
   /// than memory (the web).
   static bool get _files => ModelCache.supportsFiles;
@@ -418,7 +425,8 @@ abstract class ModelProvider {
   }
 
   /// Removes the cached copies of this package's own model files, and any
-  /// partial download of them left by a crash.
+  /// partial download of them: one left by a crash, and one kept so that a
+  /// download can continue after a restart (with its record).
   ///
   /// Nothing else is ever deleted: not the other files of a folder passed
   /// as `cacheDirectory:` (it may be the app's own folder), not the files
@@ -560,22 +568,64 @@ abstract class ModelProvider {
     if (cached != null) return cached;
     final prefix = [if (bundledFirst) ..._bundleAttempts(name)];
     final cache = _cacheOf(entry);
+    final sources = sourcesFor(name);
     final ModelPartSink part;
+    ModelHeldPrefix? held;
     try {
-      await cache.removeStaleParts(name, _stalePartAge);
-      part = await cache.openPart(name);
+      await cache.removeStaleParts(
+        name,
+        _stalePartAge,
+        sha256: entry.sha256,
+        resumableAge: _resumablePartAge,
+      );
+      // The part a closed or killed app left behind, when no other
+      // download holds it; otherwise a part of this download's own.
+      final resumable = await cache.openResumablePart(
+        name,
+        sha256: entry.sha256,
+        size: entry.sizeBytes,
+      );
+      if (resumable == null) {
+        part = await cache.openPart(name);
+      } else {
+        part = resumable;
+        final origin = resumable.origin;
+        if (resumable.length > 0) {
+          if (origin != null &&
+              _downloader!.canResume &&
+              sources.any((s) => s.uri == origin.uri)) {
+            held = ModelHeldPrefix(
+              uri: origin.uri,
+              validator: origin.validator,
+              hash: await resumable.hashHeld(),
+            );
+            onBytes?.call(resumable.length);
+          } else {
+            await resumable.reset();
+          }
+        }
+      }
     } on Exception catch (e) {
       throw _cacheWriteFailed(name, prefix, e, stage: 'started');
     }
+    final resumable = part is ModelResumablePartSink ? part : null;
     try {
       await _downloader!.fetchInto(
         entry,
-        sourcesFor(name),
+        sources,
         part,
         onBytes: onBytes,
+        held: held,
+        onStart: resumable?.recordStart,
       );
     } on ModelFetchFailure catch (failure) {
-      await _discard(part);
+      if (resumable != null &&
+          failure.reason != ModelErrorReason.checksumMismatch) {
+        // Kept for the next try, in this run or a later one.
+        await _keep(resumable);
+      } else {
+        await _discard(part);
+      }
       final attempts = List<ModelAttempt>.unmodifiable([
         ...prefix,
         ...failure.attempts,
@@ -597,14 +647,24 @@ abstract class ModelProvider {
     }
     try {
       await part.close();
-      return await cache.commit(
+      final path = await cache.commit(
         name,
         part.path,
         sha256: entry.sha256.toLowerCase(),
       );
+      await resumable?.finish();
+      return path;
     } on Exception catch (e) {
       await _discard(part);
       throw _cacheWriteFailed(name, prefix, e, stage: 'downloaded');
+    }
+  }
+
+  static Future<void> _keep(ModelResumablePartSink part) async {
+    try {
+      await part.keep();
+    } catch (_) {
+      await _discard(part);
     }
   }
 

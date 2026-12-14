@@ -2442,6 +2442,21 @@ sent again. A resume that made progress does not use up an attempt, up to 20
 resumes per host. A host that ignores the range (it answers 200, or a 206
 for another offset) is read again from the start.
 
+On Android, iOS, macOS, Linux and Windows this also works across app
+restarts. The download goes to `<file>.<first 16 hex digits of its
+SHA-256>.part`, with a small `.part.json` record of the URL, size, SHA-256
+and the host's validator (a strong `ETag`, else `Last-Modified`). When the
+app is killed, crashes or loses the network, the next download of that file
+continues where the part ends: it sends `Range: bytes=<length>-` with that
+validator as `If-Range`, so a host whose file changed answers 200 and the
+download starts again from zero. Progress starts from the bytes already on
+disk. The part is used only for the same URL, size and SHA-256, and only
+with a `ModelRangeFetcher`; otherwise it is deleted and the download starts
+from zero. A resumed file whose SHA-256 is wrong is downloaded once more
+from zero before it fails with `checksumMismatch`. While one isolate or
+process holds a file's part (a lock on its record), another one downloading
+the same file at the same time writes to a part of its own.
+
 #### loadFile and importFile
 
 On Android, iOS, macOS, Linux and Windows, a download streams into a
@@ -2701,11 +2716,15 @@ is:
 `cacheDirectory:` wins on native platforms: every file goes straight into it,
 with no subfolders. It can be any folder of the app: `clearCache()` deletes
 only the package's own model files there (and partial downloads of them),
-never another file. Writes go to a `.part` file and are then renamed. A
-`.part` file left by an app that was killed mid-download is deleted the
-next time that file is downloaded, once it is more than an hour old (a
-younger one may belong to another isolate or process that is still
-writing). A folder that cannot be found or written (for example
+never another file. Writes go to a `.part` file and are then renamed. The
+part a download can continue after a restart (see
+[Retries and resumed downloads](#retries-and-resumed-downloads)) is kept for
+7 days after its last write, then deleted the next time that file is
+downloaded; a part for another SHA-256 of the file (an older version) is
+deleted at once. Any other `.part` file left by an app that was killed
+mid-download is deleted the next time that file is downloaded, once it is
+more than an hour old (a younger one may belong to another isolate or
+process that is still writing). A folder that cannot be found or written (for example
 `LOCALAPPDATA` or `HOME` not set) gives `cacheWriteFailed`.
 
 On the web, a file larger than 128 MiB is stored in Cache Storage as

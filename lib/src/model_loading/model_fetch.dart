@@ -103,6 +103,10 @@ class ModelDownloader {
 
   final ModelFetcher? _fetcher;
 
+  /// Whether a download can continue a file from where it stopped: the
+  /// fetcher (by default the platform's) is a [ModelRangeFetcher].
+  bool get canResume => _fetcher == null || _fetcher is ModelRangeFetcher;
+
   /// Downloads [file] from [sources] in order and returns its verified
   /// bytes.
   ///
@@ -130,6 +134,19 @@ class ModelDownloader {
   /// wrong SHA-256. [onResume] receives the offset of every attempt that
   /// continued a file. [onBytes] receives the bytes held so far.
   ///
+  /// With [held], [sink] already holds the first bytes of the file from an
+  /// earlier run (a `.part` file left by an app that was closed or killed):
+  /// the source [ModelHeldPrefix.uri] is tried first and asked for the rest
+  /// only, with `If-Range` when the fetcher is a [ModelValidatingFetcher]
+  /// and the prefix has a validator. Every other source, and that one once
+  /// it answers with the whole file, starts from zero. When the result
+  /// fails the SHA-256 check, the held bytes may be the cause: the file is
+  /// downloaded once more from zero, without using up an attempt.
+  ///
+  /// [onStart] is called, and awaited, each time an answer starts the file
+  /// from zero, with the source and its validator, before any of its bytes
+  /// reach [sink].
+  ///
   /// On success [sink] holds exactly the verified file. Throws a
   /// [ModelFetchFailure] as [fetch] does; [sink] then holds an unverified
   /// prefix, or nothing.
@@ -139,6 +156,8 @@ class ModelDownloader {
     ModelSink sink, {
     void Function(int received)? onBytes,
     void Function(int offset)? onResume,
+    ModelHeldPrefix? held,
+    FutureOr<void> Function(Uri uri, String? validator)? onStart,
   }) async {
     final attempts = <ModelAttempt>[];
     if (sources.isEmpty) {
@@ -154,9 +173,41 @@ class ModelDownloader {
     final fetcher =
         _fetcher ??
         ModelFetcher.platform(timeout: timeout, headerTimeout: headerTimeout);
-    for (final source in sources) {
-      await sink.reset();
+    var carried =
+        held != null &&
+            fetcher is ModelRangeFetcher &&
+            sink.length > 0 &&
+            sources.any((s) => s.uri == held.uri)
+        ? held
+        : null;
+    final ordered = carried == null
+        ? sources
+        : [
+            for (final s in sources)
+              if (s.uri == carried.uri) s,
+            for (final s in sources)
+              if (s.uri != carried.uri) s,
+          ];
+    for (final source in ordered) {
       final state = _Progress();
+      if (carried != null) {
+        state
+          ..hash = carried.hash
+          ..validator = carried.validator
+          ..carried = true;
+        carried = null;
+        if (sink.length == file.sizeBytes) {
+          // Complete already (the app stopped before moving it into place).
+          if (state.hash.closeHex() == expected) return;
+          state.carried = false;
+          await sink.reset();
+        }
+      } else {
+        // Bytes another source sent (or an earlier run's, held for a source
+        // that is not tried first) are dropped only once this source sends
+        // the file: an app that starts offline keeps them for its next try.
+        state.stale = sink.length > 0;
+      }
       var resumes = 0;
       var progressed = false;
       for (var attempt = 1; attempt <= attemptsPerHost; attempt++) {
@@ -165,13 +216,28 @@ class ModelDownloader {
         } else if (attempt > 1) {
           await Future<void>.delayed(retryDelay * (1 << (attempt - 2)));
         }
-        final before = sink.length;
+        final before = state.stale ? 0 : sink.length;
         progressed = false;
         try {
-          await _attempt(fetcher, source, file, sink, state, onBytes, onResume);
+          await _attempt(
+            fetcher,
+            source,
+            file,
+            sink,
+            state,
+            onBytes,
+            onResume,
+            onStart,
+          );
           final actual = state.hash.closeHex();
           state.hash = ModelSha256();
           if (actual == expected && sink.length == file.sizeBytes) return;
+          if (state.carried) {
+            // The bytes from the earlier run may be what is wrong: one more
+            // download from zero, not counted as an attempt.
+            state.carried = false;
+            attempt--;
+          }
           attempts.add(
             ModelAttempt(
               host: source.label,
@@ -209,6 +275,7 @@ class ModelDownloader {
     _Progress state,
     void Function(int received)? onBytes,
     void Function(int offset)? onResume,
+    FutureOr<void> Function(Uri uri, String? validator)? onStart,
   ) async {
     final uri = source.uri;
     ModelAttempt failure(
@@ -225,16 +292,21 @@ class ModelDownloader {
 
     Future<void> restart() async {
       await sink.reset();
-      state.hash = ModelSha256();
+      state
+        ..hash = ModelSha256()
+        ..carried = false
+        ..stale = false;
     }
 
-    final offset = sink.length;
+    final offset = state.stale ? 0 : sink.length;
     if (offset == 0) state.hash = ModelSha256();
     final ranged = fetcher is ModelRangeFetcher && offset > 0 ? fetcher : null;
     final ModelFetchResponse response;
     try {
       response =
-          await (ranged != null
+          await (ranged is ModelValidatingFetcher
+                  ? ranged.getFromIfRange(uri, offset, state.validator)
+                  : ranged != null
                   ? ranged.getFrom(uri, offset)
                   : fetcher.get(uri))
               .timeout(headerTimeout);
@@ -285,9 +357,23 @@ class ModelDownloader {
     }
     if (continues) {
       onResume?.call(offset);
-    } else if (offset > 0) {
-      // The whole file again (no range support): drop what we had.
-      await restart();
+    } else {
+      if (sink.length > 0) {
+        // The whole file again (no range support, or the server's file
+        // changed since the bytes we hold): drop what we had.
+        await restart();
+      }
+      state.validator = response is ModelValidatedResponse
+          ? response.validator
+          : null;
+      if (onStart != null) {
+        try {
+          await onStart(uri, state.validator);
+        } on Object {
+          unawaited(response.body.listen(null).cancel().catchError((_) {}));
+          rethrow;
+        }
+      }
     }
 
     final size = file.sizeBytes;
@@ -420,8 +506,63 @@ class MemoryModelSink implements ModelSink {
   Uint8List takeBytes() => _builder.takeBytes();
 }
 
+/// The first bytes of a file that a [ModelSink] already holds from an
+/// earlier run, for [ModelDownloader.fetchInto] to continue.
+class ModelHeldPrefix {
+  /// Creates a prefix that came from [uri], whose answer carried
+  /// [validator], and whose bytes [hash] has been fed.
+  ModelHeldPrefix({required this.uri, required this.hash, this.validator});
+
+  /// The source the bytes came from.
+  final Uri uri;
+
+  /// The `ETag` or `Last-Modified` of that answer, for `If-Range`.
+  final String? validator;
+
+  /// A digest fed with exactly the held bytes.
+  final ModelSha256 hash;
+}
+
+/// A [ModelPartSink] whose bytes outlive the app: a `.part` file with a
+/// name tied to the file's SHA-256, which a later run continues.
+///
+/// [close] only flushes and closes it: the download still holds it until
+/// [keep], [discard] or [finish].
+abstract class ModelResumablePartSink implements ModelPartSink {
+  /// The source of the bytes already in the file and its validator, as
+  /// recorded by [recordStart]; null when nothing usable was recorded.
+  ({Uri uri, String? validator})? get origin;
+
+  /// A digest fed with the bytes already in the file, read in chunks.
+  Future<ModelSha256> hashHeld();
+
+  /// Records that the file now starts afresh from [uri], whose answer
+  /// carried [validator]. Written before any of that answer's bytes.
+  Future<void> recordStart(Uri uri, String? validator);
+
+  /// Closes the file and keeps it, with the record of its origin, for a
+  /// later run to continue, and lets other downloads take it. An empty
+  /// file is deleted instead.
+  Future<void> keep();
+
+  /// Releases the file once it has been moved into place (or copied
+  /// elsewhere), deleting the record of its origin and anything left at
+  /// [path].
+  Future<void> finish();
+}
+
 class _Progress {
   ModelSha256 hash = ModelSha256();
+
+  /// The `If-Range` validator of the answer the held bytes came from.
+  String? validator;
+
+  /// Whether the held bytes began in an earlier run.
+  bool carried = false;
+
+  /// Whether the held bytes are not this source's: the next answer starts
+  /// the file from zero.
+  bool stale = false;
 }
 
 class _SinkFailed implements Exception {

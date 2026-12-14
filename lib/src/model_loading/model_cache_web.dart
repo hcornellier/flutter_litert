@@ -4,7 +4,7 @@ import 'dart:typed_data';
 
 import 'package:web/web.dart' as web;
 
-import 'model_fetch.dart' show ModelPartSink;
+import 'model_fetch.dart' show ModelPartSink, ModelResumablePartSink;
 
 /// Browser model cache backed by Cache Storage (`window.caches`).
 ///
@@ -234,7 +234,19 @@ class ModelCache {
   Future<(int, String)?> hashOf(String path) => _noFiles();
 
   /// Unsupported on the web ([supportsFiles] is false).
-  Future<int> removeStaleParts(String fileName, Duration age) => _noFiles();
+  Future<int> removeStaleParts(
+    String fileName,
+    Duration age, {
+    String? sha256,
+    Duration? resumableAge,
+  }) => _noFiles();
+
+  /// Unsupported on the web ([supportsFiles] is false).
+  Future<ModelResumablePartSink?> openResumablePart(
+    String fileName, {
+    required String sha256,
+    required int size,
+  }) => _noFiles();
 
   static Never _noFiles() =>
       throw UnsupportedError('Model files have no path on the web.');

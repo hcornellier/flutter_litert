@@ -37,8 +37,18 @@ dependency, and nothing in 4.4.0 changes.
     is read again from the start.
   * `importFile` checks a file the app downloaded itself (for example with a
     background download manager) and puts it in the cache.
-  * A `.part` file left by a killed app is deleted on the next download of
-    that file, once it is more than an hour old.
+  * On native platforms a download also resumes after the app was killed
+    or restarted: it goes to `<file>.<sha256 prefix>.part` with a
+    `.part.json` record of the URL, size, SHA-256 and validator, and the
+    next download of that file sends `Range` with `If-Range`, so a changed
+    file starts again from zero. Progress starts from the bytes on disk. A
+    resumed file with a wrong SHA-256 is downloaded once more from zero
+    before it fails. A lock on the record keeps two isolates or processes
+    from writing one part; the second one uses a part of its own.
+  * That part is kept for 7 days, and one for another SHA-256 of the file is
+    deleted at once. Any other `.part` file left by a killed app is deleted
+    on the next download of that file, once it is more than an hour old.
+    `clearCache` removes both kinds.
   * `headerTimeout` (default `timeout`) is the wait for a host's response
     headers, separate from the silence `timeout` while the body arrives.
   * On the web a file over 128 MiB is stored in Cache Storage as parts plus

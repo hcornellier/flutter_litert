@@ -390,6 +390,7 @@ jobs:
           test/model_loading/core/model_sha256_test.dart
           test/model_loading/core/model_usage_scanner_test.dart
           test/model_loading/large/model_large_files_test.dart
+          test/model_loading/large/model_resume_test.dart
 
       # Builds the example app and runs real CompiledModel inference inside
       # it, configuring windows/CMakeLists.txt in CI and proving the production

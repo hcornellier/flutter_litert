@@ -1,6 +1,6 @@
 import 'dart:typed_data';
 
-import 'model_fetch.dart' show ModelPartSink;
+import 'model_fetch.dart' show ModelPartSink, ModelResumablePartSink;
 
 /// Model cache for platforms that have neither `dart:io` nor
 /// `dart:js_interop`. No Flutter platform selects it; it exists so the
@@ -62,7 +62,19 @@ class ModelCache {
   Future<(int, String)?> hashOf(String path) => _unsupported();
 
   /// Unsupported.
-  Future<int> removeStaleParts(String fileName, Duration age) => _unsupported();
+  Future<int> removeStaleParts(
+    String fileName,
+    Duration age, {
+    String? sha256,
+    Duration? resumableAge,
+  }) => _unsupported();
+
+  /// Unsupported.
+  Future<ModelResumablePartSink?> openResumablePart(
+    String fileName, {
+    required String sha256,
+    required int size,
+  }) => _unsupported();
 }
 
 Never _unsupported() =>
