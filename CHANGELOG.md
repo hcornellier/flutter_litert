@@ -7,7 +7,8 @@ provider that bundles or downloads, verifies and caches model files, and the
 can now take it from flutter_litert (see
 [MIGRATING_MODEL_LOADING.md](MIGRATING_MODEL_LOADING.md)). No new
 dependency and no breaking change. Camera frames of odd width or height are
-now packed instead of rejected (see Camera frames).
+now packed instead of rejected, and macOS NV12 frames from camera_desktop
+2.1+ decode (see Camera frames).
 
 ### Model loading
 
