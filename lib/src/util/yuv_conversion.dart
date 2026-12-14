@@ -85,7 +85,9 @@ class PackedYuv {
 ///
 /// - **2 planes: NV12.** iOS `AVFoundation` default.
 /// - **3 planes, U pixelStride 2: NV21.** Most Android devices (semi-planar);
-///   the V plane's buffer is used as the VU-interleaved region start.
+///   the V plane's buffer is used as the VU-interleaved region start. Its
+///   last U sample, which that buffer stops one byte short of, is read from
+///   the U plane.
 /// - **3 planes, U pixelStride 1: I420.** Planar Android.
 ///
 /// Row-stride padding is stripped so the returned buffer is tightly packed.
@@ -195,6 +197,13 @@ PackedYuv? packYuv420({
       dst: out,
       dstOffset: ySize,
     );
+    // The V plane ends at its last V sample, one byte before the U sample
+    // that completes the final VU pair. Read that U from the U plane.
+    final int lastU = (height ~/ 2 - 1) * u.rowStride + width - 2;
+    final int lastUInV = (height ~/ 2 - 1) * v.rowStride + width - 1;
+    if (lastUInV >= v.bytes.length && lastU < u.bytes.length) {
+      out[ySize + uvSize - 1] = u.bytes[lastU];
+    }
     return PackedYuv(
       bytes: out,
       layout: YuvLayout.nv21,

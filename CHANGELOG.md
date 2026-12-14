@@ -25,6 +25,13 @@
   * Like `gpuCache`, both are used only by the GPU attempt, and
     `copyWith(policy: ...)` keeps them.
 
+### Camera frames
+
+* **Android NV21 last chroma sample.** On a semi-planar Android frame, the V
+  plane buffer ends one byte before the U sample of the last chroma pair, so
+  that sample was packed as zero, giving the bottom-right 2x2 pixels the
+  wrong colour. It is now read from the U plane.
+
 ## 4.3.0
 
 Adds an on-disk GPU kernel cache to `CompiledModel`. On the web, the default
