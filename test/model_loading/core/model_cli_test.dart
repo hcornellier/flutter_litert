@@ -513,6 +513,82 @@ void main() {
     });
   });
 
+  group('.part files of a killed run', () {
+    test('are swept at the start of the next run in that folder', () async {
+      final folder = modelFile('a.tflite').parent..createSync(recursive: true);
+      File left(String name) =>
+          File('${folder.path}${Platform.pathSeparator}$name')
+            ..writeAsStringSync('left over');
+      final swept = [
+        left('a.tflite.999999.1f.part'),
+        // A file of the manifest this run does not download.
+        left('b.tflite.5.abcdef01.part'),
+      ];
+      final kept = [
+        left('notes.txt.1.2.part'),
+        left('a.tflite.x.part'),
+        left('a.tflite.part'),
+        left('a.tflite.1.123456789.part'),
+        left('xa.tflite.1.2.part'),
+      ];
+      expect(await run(['--models', 'a.tflite', '--no-pubspec']), cliExitOk);
+      for (final file in swept) {
+        expect(file.existsSync(), isFalse, reason: file.path);
+      }
+      for (final file in kept) {
+        expect(file.existsSync(), isTrue, reason: file.path);
+      }
+      expect(modelFile('a.tflite').readAsBytesSync(), testFiles['a.tflite']);
+    });
+
+    test('also when the file is already there', () async {
+      expect(await run(['--models', 'a.tflite', '--no-pubspec']), cliExitOk);
+      final part = File('${modelFile('a.tflite').path}.77.0a.part')
+        ..writeAsStringSync('left over');
+      expect(await run(['--models', 'a.tflite', '--no-pubspec']), cliExitOk);
+      expect(requests, hasLength(1));
+      expect(part.existsSync(), isFalse);
+    });
+  });
+
+  test('an existing file that cannot be read: a message and exit 1', () async {
+    final file = modelFile('a.tflite')
+      ..createSync(recursive: true)
+      ..writeAsBytesSync([1, 2, 3]);
+    if (Platform.isWindows) {
+      markTestSkipped('No chmod on Windows.');
+      return;
+    }
+    Process.runSync('chmod', ['000', file.path]);
+    addTearDown(() => Process.runSync('chmod', ['644', file.path]));
+    try {
+      file.readAsBytesSync();
+      markTestSkipped('This user reads the file whatever its mode (root).');
+      return;
+    } on FileSystemException {
+      // As wanted.
+    }
+    expect(
+      await run(['--models', 'a.tflite,b.tflite', '--no-pubspec']),
+      cliExitFailure,
+    );
+    expect(
+      err.toString(),
+      allOf(
+        contains('Error: a.tflite: cannot read ${file.path} to check it'),
+        contains('--force'),
+        contains('1 of 2 model file(s) failed: a.tflite'),
+      ),
+    );
+    // The other file is still downloaded; --force replaces the first.
+    expect(modelFile('b.tflite').readAsBytesSync(), testFiles['b.tflite']);
+    expect(
+      await run(['--models', 'a.tflite', '--no-pubspec', '--force']),
+      cliExitOk,
+    );
+    expect(modelFile('a.tflite').readAsBytesSync(), testFiles['a.tflite']);
+  });
+
   group('addPubspecAsset', () {
     const entry = 'assets/pkg_a/models/';
 

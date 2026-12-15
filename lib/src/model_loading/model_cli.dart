@@ -3,6 +3,7 @@
 /// Pure Dart with `dart:io` (no Flutter), so it runs with `dart run`.
 library;
 
+import 'dart:async';
 import 'dart:io';
 import 'dart:math';
 
@@ -29,6 +30,12 @@ const int cliExitUsage = 64;
 /// [workingDirectory] is the app's root folder (default: the current
 /// folder). [fetcher] performs every HTTP GET (default:
 /// [ModelFetcher.platform], `dart:io`). Returns the exit code.
+///
+/// Each file downloads into a `.part` file next to its place. When the
+/// process is interrupted (Ctrl-C; SIGTERM except on Windows), the `.part`
+/// files being written are deleted and the process exits with 130 (143 for
+/// SIGTERM). The ones a killed run left behind are deleted at the start of
+/// the next run that writes to that folder.
 Future<int> runModelCli(
   List<String> arguments,
   ModelManifest manifest, {
@@ -124,53 +131,78 @@ Future<int> runModelCli(
       return cliExitFailure;
     }
   }
+  // What a killed run left in these folders would be bundled into the app.
+  final own = {for (final file in manifest.files) file.name};
+  for (final folder in folders) {
+    await _sweepParts(folder, own);
+  }
 
   final ready = <String>[];
   final failed = <String>[];
-  for (final name in models) {
-    final entry = manifest.require(name);
-    final target = File('${folderOf(name)}${Platform.pathSeparator}$name');
-    if (!options.force && await target.exists()) {
-      if (await _sha256Of(target) == entry.sha256.toLowerCase()) {
-        // Another package's command may have put it there: same bytes.
-        stdOut.writeln('$name: already present, SHA-256 verified, skipped.');
-        ready.add(name);
-        continue;
+  final interrupts = _deletePartsWhenInterrupted();
+  try {
+    for (final name in models) {
+      final entry = manifest.require(name);
+      final target = File('${folderOf(name)}${Platform.pathSeparator}$name');
+      if (!options.force && await target.exists()) {
+        final String present;
+        try {
+          present = await _sha256Of(target);
+        } on FileSystemException catch (e) {
+          stdErr.writeln(
+            'Error: $name: cannot read ${target.path} to check it: '
+            '${e.message}. Make it readable, or replace it with --force.',
+          );
+          failed.add(name);
+          continue;
+        }
+        if (present == entry.sha256.toLowerCase()) {
+          // Another package's command may have put it there: same bytes.
+          stdOut.writeln('$name: already present, SHA-256 verified, skipped.');
+          ready.add(name);
+          continue;
+        }
+        stdOut.writeln('$name: present but its SHA-256 differs, downloading.');
       }
-      stdOut.writeln('$name: present but its SHA-256 differs, downloading.');
-    }
-    final sources = manifest.sources(
-      name,
-      web: false,
-      hosts: options.hosts.isEmpty ? null : options.hosts,
-    );
-    stdOut.writeln(
-      '$name: downloading ${_size(entry.sizeBytes)} from '
-      '${sources.isEmpty ? '(no host carries it)' : sources.first.uri}',
-    );
-    try {
-      final written = await _downloadAtomically(
-        downloader,
-        entry,
-        sources,
-        target,
+      final sources = manifest.sources(
+        name,
+        web: false,
+        hosts: options.hosts.isEmpty ? null : options.hosts,
       );
-      final where = severalFolders
-          ? ' to ${_assetPath(cwd, folderOf(name))}/'
-          : '';
       stdOut.writeln(
-        '$name: ${_size(written)} written$where, SHA-256 verified.',
+        '$name: downloading ${_size(entry.sizeBytes)} from '
+        '${sources.isEmpty ? '(no host carries it)' : sources.first.uri}',
       );
-      ready.add(name);
-    } on ModelFetchFailure catch (e) {
-      stdErr.writeln('Error: $name: ${summarizeAttempts(e.attempts)}.');
-      for (final attempt in e.attempts) {
-        stdErr.writeln('  $attempt');
+      try {
+        final written = await _downloadAtomically(
+          downloader,
+          entry,
+          sources,
+          target,
+        );
+        final where = severalFolders
+            ? ' to ${_assetPath(cwd, folderOf(name))}/'
+            : '';
+        stdOut.writeln(
+          '$name: ${_size(written)} written$where, SHA-256 verified.',
+        );
+        ready.add(name);
+      } on ModelFetchFailure catch (e) {
+        stdErr.writeln('Error: $name: ${summarizeAttempts(e.attempts)}.');
+        for (final attempt in e.attempts) {
+          stdErr.writeln('  $attempt');
+        }
+        failed.add(name);
+      } on FileSystemException catch (e) {
+        stdErr.writeln(
+          'Error: $name: cannot write ${target.path}: ${e.message}',
+        );
+        failed.add(name);
       }
-      failed.add(name);
-    } on FileSystemException catch (e) {
-      stdErr.writeln('Error: $name: cannot write ${target.path}: ${e.message}');
-      failed.add(name);
+    }
+  } finally {
+    for (final interrupt in interrupts) {
+      await interrupt.cancel();
     }
   }
 
@@ -491,6 +523,19 @@ String? addPubspecAsset(String pubspec, String entry) {
 
 final Random _random = Random();
 
+/// The shape of the `.part` files of this command: `.<pid>.<hex>.part`,
+/// with at most 8 hex digits (a 32-bit number).
+final RegExp _partSuffix = RegExp(r'\.[0-9]+\.[0-9a-f]{1,8}\.part$');
+
+/// Where the lock of a `.part` file sits while it is written: one byte far
+/// past the end of any model file, so that the file itself stays writable
+/// on Windows, where a lock is mandatory. It tells a later run that the
+/// file's writer is still running.
+const int _partLockAt = 1 << 40;
+
+/// The `.part` files this isolate is writing, by path.
+final Map<String, RandomAccessFile> _writing = {};
+
 /// Downloads [entry] into a uniquely named `.part` file next to [target],
 /// verified as it streams in (never held whole in memory), then renames it
 /// into place. Returns its size.
@@ -502,8 +547,15 @@ Future<int> _downloadAtomically(
 ) async {
   final suffix = _random.nextInt(1 << 32).toRadixString(16);
   final part = File('${target.path}.$pid.$suffix.part');
-  final sink = _CliFileSink(await part.open(mode: FileMode.write));
+  final raf = await part.open(mode: FileMode.write);
+  _writing[part.path] = raf;
+  final sink = _CliFileSink(raf);
   try {
+    try {
+      await raf.lock(FileLock.exclusive, _partLockAt, _partLockAt + 1);
+    } on FileSystemException {
+      // No locks on this file system: the download goes on without.
+    }
     await downloader.fetchInto(entry, sources, sink);
     await sink.close();
     await part.rename(target.path);
@@ -511,7 +563,85 @@ Future<int> _downloadAtomically(
   } finally {
     await sink.close();
     if (await part.exists()) await part.delete();
+    _writing.remove(part.path);
   }
+}
+
+/// Deletes the `.part` files in [folder] that a run of this command for
+/// one of the files named [names] left behind when it was killed: the ones
+/// named `<name>.<pid>.<hex>.part` whose writer no longer holds their lock.
+/// One that another running command is writing is left alone.
+Future<void> _sweepParts(String folder, Set<String> names) async {
+  try {
+    await for (final entity in Directory(folder).list(followLinks: false)) {
+      if (entity is! File || _writing.containsKey(entity.path)) continue;
+      final name = entity.path.substring(
+        entity.path.lastIndexOf(Platform.pathSeparator) + 1,
+      );
+      final match = _partSuffix.firstMatch(name);
+      if (match == null || !names.contains(name.substring(0, match.start))) {
+        continue;
+      }
+      RandomAccessFile? raf;
+      try {
+        raf = await entity.open(mode: FileMode.append);
+        await raf.lock(FileLock.exclusive, _partLockAt, _partLockAt + 1);
+        // Closed before it is deleted: Windows cannot delete an open file.
+        await raf.close();
+        raf = null;
+        await entity.delete();
+      } on FileSystemException {
+        // Locked (its writer is running), or gone meanwhile.
+        try {
+          await raf?.close();
+        } on FileSystemException {
+          // Closed already.
+        }
+      }
+    }
+  } on FileSystemException {
+    // The folder cannot be listed: nothing to sweep.
+  }
+}
+
+/// Deletes the `.part` files being written and ends the process when it is
+/// interrupted: SIGINT (Ctrl-C) with exit code 130 and, except on Windows
+/// (which has no such signal), SIGTERM with 143. Without this the process
+/// would end at once and leave them in a folder the app bundles.
+///
+/// A file that is in the middle of a write cannot be closed here, and
+/// Windows cannot delete an open file: there it is left for the sweep of
+/// the next run. Returns the subscriptions, to cancel when the downloads
+/// are over.
+List<StreamSubscription<ProcessSignal>> _deletePartsWhenInterrupted() {
+  final subscriptions = <StreamSubscription<ProcessSignal>>[];
+  for (final (signal, code) in [
+    (ProcessSignal.sigint, 130),
+    if (!Platform.isWindows) (ProcessSignal.sigterm, 143),
+  ]) {
+    try {
+      subscriptions.add(
+        signal.watch().listen((_) {
+          for (final MapEntry(key: path, value: raf) in _writing.entries) {
+            try {
+              raf.closeSync();
+            } on FileSystemException {
+              // A write is pending.
+            }
+            try {
+              File(path).deleteSync();
+            } on FileSystemException {
+              // Still open (Windows), or gone.
+            }
+          }
+          exit(code);
+        }),
+      );
+    } on Exception {
+      // This signal cannot be watched here.
+    }
+  }
+  return subscriptions;
 }
 
 /// The SHA-256 of [file], read in chunks.
