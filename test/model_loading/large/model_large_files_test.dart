@@ -714,6 +714,41 @@ void main() {
       expect(File(path).readAsBytesSync(), syntheticBytes(0, size));
     });
 
+    test('importFile refuses a file that is not in allowedModels', () async {
+      const size = 1 << 16;
+      final source = File(sep(cacheDirectory, 'downloaded.bin'))
+        ..writeAsBytesSync(syntheticBytes(0, size));
+      final cache = sep(cacheDirectory, 'cache');
+      final excluded = BigModels.download(
+        size,
+        allowedModels: const {},
+        fetcher: _ThrowingFetcher(),
+        cacheDirectory: cache,
+      );
+      await expectLater(
+        excluded.importFile(bigName, source.path),
+        failsWith(ModelErrorReason.notAllowed, message: 'allowedModels'),
+      );
+      // Left in place, and not in the cache of a provider that allows it.
+      expect(source.existsSync(), isTrue);
+      final all = BigModels.download(
+        size,
+        fetcher: _ThrowingFetcher(),
+        cacheDirectory: cache,
+      );
+      expect(await all.isAvailable(bigName), isFalse);
+      // Imported there, it is still refused where it is not allowed.
+      final path = await all.importFile(bigName, source.path);
+      expect(await all.isAvailable(bigName), isTrue);
+      expect(await excluded.isAvailable(bigName), isFalse);
+      expect(await excluded.missing([bigName]), [bigName]);
+      await expectLater(
+        excluded.download([bigName]),
+        failsWith(ModelErrorReason.notAllowed),
+      );
+      expect(File(path).existsSync(), isTrue);
+    });
+
     test('importFile refuses the wrong file and leaves it in place', () async {
       const size = 1 << 16;
       final source = File(sep(cacheDirectory, 'downloaded.bin'))

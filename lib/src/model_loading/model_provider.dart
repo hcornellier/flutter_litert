@@ -45,7 +45,8 @@ abstract class ModelProvider {
   /// [hosts] replace the default hosts (spread the package's `defaultHosts`
   /// to keep them as fallbacks). [allowedModels], when given, is the only
   /// set of files this provider ever downloads; any other file fails with
-  /// [ModelErrorReason.notAllowed] without touching the network. [fetcher]
+  /// [ModelErrorReason.notAllowed] without touching the network, also when
+  /// a copy of it is in the download cache already. [fetcher]
   /// performs every HTTP GET (default: [ModelFetcher.platform], `dart:io`
   /// natively and the browser's `fetch` on the web).
   ///
@@ -144,7 +145,9 @@ abstract class ModelProvider {
   /// The package's files and hosts.
   final ModelManifest manifest;
 
-  /// The only files this provider downloads, or null for all of them.
+  /// The only files this provider downloads, takes from the download cache
+  /// or imports into it, or null for all of them. It does not restrict
+  /// bundled files.
   final Set<String>? allowedModels;
 
   final _Mode _mode;
@@ -228,9 +231,10 @@ abstract class ModelProvider {
     }
   }
 
-  /// The files among [files] that are neither bundled nor cached, so
-  /// [load] would download them (or fail, in the bundled mode). Always
-  /// empty in the custom mode. Never uses the network.
+  /// The files among [files] that are not available ([isAvailable]):
+  /// neither bundled nor cached, or not in [allowedModels]. [load] would
+  /// download them, or fail (in the bundled mode, and for a file that is
+  /// not allowed). Always empty in the custom mode. Never uses the network.
   Future<List<String>> missing(Iterable<String> files) async {
     final names = _checkNames(files);
     final result = <String>[];
@@ -244,11 +248,12 @@ abstract class ModelProvider {
   /// downloads and caches those that are [missing], reporting the overall
   /// progress to [onProgress].
   ///
-  /// Every file is checked first: an excluded file fails with
-  /// [ModelErrorReason.notAllowed] and, in the bundled mode, a missing file
-  /// with [ModelErrorReason.notBundled], before anything is downloaded.
-  /// [onProgress] always receives a last event with a fraction of 1.0 on
-  /// success.
+  /// Every file is checked first, before anything is downloaded: a file
+  /// that is not in [allowedModels] (and not bundled) fails with
+  /// [ModelErrorReason.notAllowed], also when a copy of it is in the
+  /// cache, and, in the bundled mode, a missing file fails with
+  /// [ModelErrorReason.notBundled]. [onProgress] always receives a last
+  /// event with a fraction of 1.0 on success.
   ///
   /// A file that another call ([load], [loadFile] or [download]) is
   /// downloading already is not fetched again: this call waits for that
@@ -369,7 +374,9 @@ abstract class ModelProvider {
   ///
   /// For the download and bundledThenDownload modes on native platforms;
   /// throws [UnsupportedError] elsewhere, and [ArgumentError] when there is
-  /// no file at [path] or the package has no file named [file].
+  /// no file at [path] or the package has no file named [file]. A file
+  /// that is not in [allowedModels] fails with
+  /// [ModelErrorReason.notAllowed] and is left where it is.
   Future<String> importFile(
     String file,
     String path, {
@@ -382,6 +389,7 @@ abstract class ModelProvider {
         '${manifest.modelsClass}.bundledThenDownload() on a native platform.',
       );
     }
+    if (!_isAllowed(file)) throw _notAllowed(file, bundledFirst: false);
     final cache = _cacheOf(entry);
     final hashed = await cache.hashOf(path);
     if (hashed == null) {
@@ -424,13 +432,15 @@ abstract class ModelProvider {
   }
 
   /// Whether [file] is available without the network: bundled (bundled
-  /// modes) or in the cache with the right SHA-256 (download modes).
+  /// modes) or in the cache with the right SHA-256 (download modes). A
+  /// file that is not in [allowedModels] is not available from the cache,
+  /// whatever the cache holds: [load] refuses it.
   /// Always true in the custom mode.
   Future<bool> isAvailable(String file) async {
     final entry = manifest.require(file);
     if (_mode == _Mode.custom) return true;
     if (_hasBundle && await _isBundled(file)) return true;
-    if (!_downloads) return false;
+    if (!_downloads || !_isAllowed(file)) return false;
     if (_files) return await _verifiedPath(entry) != null;
     return await _readCache(entry) != null;
   }

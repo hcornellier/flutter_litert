@@ -622,6 +622,38 @@ void main() {
       );
     });
 
+    test('allowedModels: a file in the cache is refused as well', () async {
+      await download().download(['a.tflite', 'b.tflite']);
+      final before = requests.length;
+      final models = download(
+        fetcher: noNetwork(),
+        allowedModels: {'a.tflite'},
+      );
+      expect(await models.isAvailable('a.tflite'), isTrue);
+      expect(await models.load('a.tflite'), testFiles['a.tflite']);
+      // b.tflite is cached, but this provider may not use it: every
+      // method agrees with load().
+      await expectLater(
+        models.load('b.tflite'),
+        failsWith(ModelErrorReason.notAllowed, message: 'allowedModels'),
+      );
+      expect(await models.isAvailable('b.tflite'), isFalse);
+      expect(await models.missing(['a.tflite', 'b.tflite']), ['b.tflite']);
+      await expectLater(
+        models.download(['b.tflite']),
+        failsWith(ModelErrorReason.notAllowed),
+      );
+      await expectLater(
+        models.download(['a.tflite', 'b.tflite']),
+        failsWith(ModelErrorReason.notAllowed),
+      );
+      expect(requests, hasLength(before));
+      // The cached copy is not touched: a provider that allows it has it.
+      final all = download(fetcher: noNetwork());
+      expect(await all.missing(['a.tflite', 'b.tflite']), isEmpty);
+      expect(await all.load('b.tflite'), testFiles['b.tflite']);
+    });
+
     test('concurrent loads of one file share one download', () async {
       final models = download();
       final results = await Future.wait([
