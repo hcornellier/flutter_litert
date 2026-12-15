@@ -510,25 +510,63 @@ void main() {
       expect(requests, hasLength(3));
     });
 
-    test('a body that breaks off: offline, retried', () async {
-      var calls = 0;
-      final models = download(
-        fetcher: FakeFetcher((r) async {
-          requests.add(r);
-          calls++;
-          final bytes = testFiles['gh_only.tflite']!;
-          if (calls > 1) return fakeResponse(bytes, 200);
-          return ModelFetchResponse(
-            statusCode: 200,
-            body: Stream.fromFutures([
-              Future.value(bytes.sublist(0, 10)),
-              Future.error(const FakeNetworkException('reset', null)),
-            ]),
+    group('a body that breaks off', () {
+      // The first [cuts] answers send 10 bytes and break; the others
+      // serve the file.
+      ModelFetcher cutting(int cuts) => FakeFetcher((r) async {
+        requests.add(r);
+        final bytes = testFiles['gh_only.tflite']!;
+        if (requests.length > cuts) return fakeResponse(bytes, 200);
+        return ModelFetchResponse(
+          statusCode: 200,
+          body: Stream.fromFutures([
+            Future.value(bytes.sublist(0, 10)),
+            Future.error(const FakeNetworkException('reset', null)),
+          ]),
+        );
+      });
+
+      test('is retried', () async {
+        final models = download(fetcher: cutting(1));
+        expect(
+          await models.load('gh_only.tflite'),
+          testFiles['gh_only.tflite'],
+        );
+        expect(requests, hasLength(2));
+      });
+
+      test('every time: httpError with cut attempts, not offline', () async {
+        final models = download(fetcher: cutting(100));
+        try {
+          await models.load('gh_only.tflite');
+          fail('expected httpError');
+        } on TestModelException catch (e) {
+          expect(e.reason, ModelErrorReason.httpError);
+          // This fetcher cannot resume, so each cut is one of 3 attempts.
+          expect(e.attempts, hasLength(3));
+          for (final attempt in e.attempts) {
+            expect(attempt.reason, ModelErrorReason.httpError);
+            expect(attempt.statusCode, isNull);
+            expect(attempt.outcome, 'HTTP error');
+            expect(
+              attempt.detail,
+              startsWith(
+                'The connection was cut after 10 of 1024 bytes (10 in this '
+                'attempt): ',
+              ),
+            );
+          }
+          expect(
+            e.message,
+            startsWith(
+              'gh_only.tflite: GitHub 3x HTTP error.\n'
+              'The host answered, but the connection was cut before the '
+              'file was complete',
+            ),
           );
-        }),
-      );
-      expect(await models.load('gh_only.tflite'), testFiles['gh_only.tflite']);
-      expect(requests, hasLength(2));
+        }
+        expect(requests, hasLength(3));
+      });
     });
 
     test('a cut, then no connection any more: offline', () async {
