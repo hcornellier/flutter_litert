@@ -23,7 +23,8 @@ Future<ModelResumablePartSink?> _open(String directory) =>
     _cache(directory).openResumablePart(_name, sha256: _sha, size: _size);
 
 /// An isolate that opens the resumable part of the folder it is sent, says
-/// whether it got it (or the error), and gives it up when sent `release`.
+/// whether it got it (or the error), gives it up when sent `release`, and
+/// answers `instance` with its [ModelCache.processInstance].
 Future<void> _worker(SendPort toMain) async {
   final inbox = ReceivePort();
   toMain.send(inbox.sendPort);
@@ -34,6 +35,8 @@ Future<void> _worker(SendPort toMain) async {
       await held?.discard();
       held = null;
       toMain.send(true);
+    } else if (command == 'instance') {
+      toMain.send(ModelCache.processInstance);
     } else if (command == 'stop') {
       inbox.close();
     } else {
@@ -48,16 +51,17 @@ Future<void> _worker(SendPort toMain) async {
 }
 
 class _Worker {
-  _Worker(this._toWorker, this._answers);
+  _Worker(this._isolate, this._toWorker, this._answers);
 
   static Future<_Worker> start() async {
     final port = ReceivePort();
     final answers = StreamIterator<Object?>(port);
-    await Isolate.spawn(_worker, port.sendPort);
+    final isolate = await Isolate.spawn(_worker, port.sendPort);
     await answers.moveNext();
-    return _Worker(answers.current! as SendPort, answers);
+    return _Worker(isolate, answers.current! as SendPort, answers);
   }
 
+  final Isolate _isolate;
   final SendPort _toWorker;
   final StreamIterator<Object?> _answers;
 
@@ -65,6 +69,14 @@ class _Worker {
     _toWorker.send(command);
     await _answers.moveNext();
     return _answers.current;
+  }
+
+  /// Ends the isolate at once, whatever it holds.
+  Future<void> kill() async {
+    final exited = ReceivePort();
+    _isolate.addOnExitListener(exited.sendPort);
+    _isolate.kill(priority: Isolate.immediate);
+    await exited.first;
   }
 
   Future<void> stop() async {
@@ -80,6 +92,13 @@ void main() {
   late Directory directory;
   final sep = Platform.pathSeparator;
 
+  /// Windows needs no claim files: a lock belongs to a handle there.
+  final claims = !Platform.isWindows;
+  final instance = ModelCache.processInstance!;
+
+  /// A process instance that is not this run's.
+  final earlier = instance == '5' ? '6' : '5';
+
   setUp(() async {
     directory = await Directory.systemTemp.createTemp('model_cache_hold_');
   });
@@ -89,10 +108,21 @@ void main() {
   File inFolder(String name) => File('${directory.path}$sep$name');
   File part() => inFolder(_partName);
   File record() => inFolder('$_partName.json');
-  File claim([int? owner]) => inFolder('$_partName.${owner ?? pid}.lock');
+
+  /// The claim of process [owner] (default: this one) in its run [run]
+  /// (default: this run).
+  File claim({int? owner, String? run}) =>
+      inFolder('$_partName.${owner ?? pid}.${run ?? instance}.lock');
 
   List<String> folder() =>
       directory.listSync().map((e) => e.path.split(sep).last).toList()..sort();
+
+  /// The folder while this run holds the part.
+  List<String> held() => [
+    _partName,
+    if (claims) '$_partName.$pid.$instance.lock',
+    '$_partName.json',
+  ];
 
   final longAgo = DateTime.now().subtract(const Duration(hours: 2));
 
@@ -127,6 +157,7 @@ void main() {
           _open(directory.path),
         ]);
         expect(both.where((p) => p != null), hasLength(1));
+        expect(folder(), held());
         // The other download is told at once; it takes a part of its own.
         expect(await _open(directory.path), isNull);
         await both.firstWhere((p) => p != null)!.discard();
@@ -189,22 +220,37 @@ void main() {
           cache.removeStaleParts(_name, Duration.zero, sha256: 'cd' * 32),
           cache.clear([_name]),
         ]);
-        final held = results[0] as ModelResumablePartSink?;
-        if (held != null) {
+        final got = results[0] as ModelResumablePartSink?;
+        if (got != null) {
           // The open won: its part, record and claim are all still there.
-          expect(folder(), [
-            _partName,
-            '$_partName.$pid.lock',
-            '$_partName.json',
-          ]);
-          await held.add([4]);
-          await held.keep();
+          expect(folder(), held());
+          await got.add([4]);
+          await got.keep();
           expect(part().existsSync(), isTrue);
         } else {
           expect(folder(), isEmpty);
         }
       },
     );
+
+    test('a claim this isolate itself left behind is its own again', () async {
+      if (!claims) {
+        markTestSkipped('No claim files on this platform.');
+        return;
+      }
+      final first = (await _open(directory.path))!;
+      await first.recordStart(Uri.parse('https://x.example/$_name'), null);
+      await first.add([1]);
+      final own = claim().readAsStringSync();
+      expect(own, startsWith('$pid $instance '));
+      await first.keep();
+      // As if the release had not been able to delete it.
+      claim().writeAsStringSync(own);
+      final again = (await _open(directory.path))!;
+      expect(again.length, 1);
+      await again.discard();
+      expect(folder(), isEmpty);
+    });
   });
 
   group('between isolates', () {
@@ -238,13 +284,11 @@ void main() {
       },
     );
 
-    test('two isolates find a dead owner\'s claim at once, 50 times: one '
-        'takes the part', () async {
+    test('two isolates find what an earlier run with this process id left, '
+        '50 times: one takes the part, and that run\'s claim goes', () async {
       for (var round = 0; round < 50; round++) {
-        leave(owner: '$pid 1', old: true);
-        claim()
-          ..writeAsStringSync('$pid 1')
-          ..setLastModifiedSync(longAgo);
+        leave(owner: '$pid $earlier 1', old: true);
+        if (claims) claim(run: earlier).writeAsStringSync('$pid $earlier 1');
         final got = await Future.wait([
           a.ask(directory.path),
           b.ask(directory.path),
@@ -263,45 +307,91 @@ void main() {
         0,
       );
       await cache.clear([_name]);
-      expect(folder(), [_partName, '$_partName.$pid.lock', '$_partName.json']);
+      expect(folder(), held());
       await a.ask('release');
       expect(folder(), isEmpty);
+    });
+
+    test(
+      'an isolate that was killed while it held the part: its claim is '
+      'never taken, whatever its age',
+      () async {
+        expect(await a.ask(directory.path), isTrue);
+        await a.kill();
+        expect(folder(), held());
+        // As if hours had passed.
+        for (final name in held()) {
+          inFolder(name).setLastModifiedSync(longAgo);
+        }
+        expect(await b.ask(directory.path), isFalse);
+        expect(await _open(directory.path), isNull);
+        final cache = _cache(directory.path);
+        await cache.clear([_name]);
+        expect(
+          await cache.removeStaleParts(_name, Duration.zero, sha256: 'cd' * 32),
+          0,
+        );
+        expect(folder(), held());
+      },
+      // The dead isolate's file handles stay open until a garbage
+      // collection, and Windows cannot delete the test's folder until then.
+      // There the record's lock, which that handle still has, refuses the
+      // others.
+      skip: claims ? null : 'cannot clean up after itself on Windows',
+    );
+
+    test('every isolate of a process has the same process instance', () async {
+      expect(await a.ask('instance'), instance);
+      expect(await b.ask('instance'), instance);
     });
   });
 
   group('after an owner died', () {
-    test('a killed process (another id) does not block the next run', () async {
-      leave(owner: '999999999 5');
-      claim(999999999).writeAsStringSync('999999999 5');
-      final held = (await _open(directory.path))!;
-      expect(held.length, 3);
-      expect(held.origin?.validator, '"v1"');
-      await held.keep();
-      // Its claim is swept once it has gone unwritten for an hour ...
-      expect(
-        await _cache(
-          directory.path,
-        ).removeStaleParts(_name, const Duration(hours: 1), sha256: _sha),
-        0,
-      );
-      expect(claim(999999999).existsSync(), isTrue);
-      claim(999999999).setLastModifiedSync(longAgo);
-      part().setLastModifiedSync(longAgo);
-      await _cache(directory.path).removeStaleParts(
-        _name,
-        const Duration(hours: 1),
-        sha256: _sha,
-        resumableAge: const Duration(days: 7),
-      );
+    test('a killed process (another id) does not block the next run, and '
+        'its claim goes when the part is released', () async {
+      leave(owner: '999999999 5 5');
+      if (claims) claim(owner: 999999999, run: '5').writeAsStringSync('x');
+      final first = (await _open(directory.path))!;
+      expect(first.length, 3);
+      expect(first.origin?.validator, '"v1"');
+      await first.keep();
+      if (claims) {
+        // Written a moment ago: its process may be about to lock the record.
+        expect(claim(owner: 999999999, run: '5').existsSync(), isTrue);
+        claim(owner: 999999999, run: '5').setLastModifiedSync(longAgo);
+      }
+      final second = (await _open(directory.path))!;
+      expect(second.length, 3);
+      await second.keep();
       expect(folder(), [_partName, '$_partName.json']);
-      // ... and at once by a clear.
-      claim(999999999).writeAsStringSync('999999999 5');
-      await _cache(directory.path).clear([_name]);
-      expect(folder(), isEmpty);
     });
 
-    test('an owner with this process id is live while the part is written, '
-        'dead an hour later (record)', () async {
+    test('clear removes a killed process\'s part with its claim, and a claim '
+        'that is all that is left', () async {
+      final cache = _cache(directory.path);
+      leave(owner: '999999999 5 5');
+      final left = claim(owner: 999999999, run: '5')
+        ..writeAsStringSync('x')
+        ..setLastModifiedSync(longAgo);
+      await cache.clear([_name]);
+      expect(folder(), isEmpty);
+      left
+        ..writeAsStringSync('x')
+        ..setLastModifiedSync(longAgo);
+      await cache.clear([_name]);
+      expect(folder(), isEmpty);
+      left
+        ..writeAsStringSync('x')
+        ..setLastModifiedSync(longAgo);
+      expect(
+        await cache.removeStaleParts(_name, Duration.zero, sha256: 'cd' * 32),
+        1,
+      );
+      expect(folder(), isEmpty);
+    }, skip: claims ? null : 'no claim files on this platform');
+
+    test('a record that names this process id without a process instance: '
+        'live while the part is written, dead an hour later', () async {
       leave(owner: '$pid 77');
       expect(await _open(directory.path), isNull);
       final cache = _cache(directory.path);
@@ -315,99 +405,100 @@ void main() {
 
       part().setLastModifiedSync(longAgo);
       record().setLastModifiedSync(longAgo);
-      final held = (await _open(directory.path))!;
-      expect(held.length, 3);
-      await held.keep();
+      final got = (await _open(directory.path))!;
+      expect(got.length, 3);
+      await got.keep();
       expect(record().readAsStringSync(), isNot(contains('owner')));
-    });
+    }, skip: claims ? null : 'locks are per handle on Windows');
 
-    test('an owner with this process id is live while the part is written, '
-        'dead an hour later (claim)', () async {
-      leave();
-      claim().writeAsStringSync('$pid 77');
+    test('a record that names this run of the process: live while the part '
+        'is written', () async {
+      leave(owner: '$pid $instance 77');
       expect(await _open(directory.path), isNull);
-      await _cache(directory.path).clear([_name]);
-      expect(folder(), [_partName, '$_partName.$pid.lock', '$_partName.json']);
+      expect(part().readAsBytesSync(), [1, 2, 3]);
+    }, skip: claims ? null : 'locks are per handle on Windows');
 
-      // The claim is old, but its owner wrote to the part a moment ago.
-      claim().setLastModifiedSync(longAgo);
-      expect(await _open(directory.path), isNull);
-      // Nothing written for two hours: dead.
-      part().setLastModifiedSync(longAgo);
-      final held = (await _open(directory.path))!;
-      expect(held.length, 3);
-      await held.discard();
+    test(
+      'on Windows an unlocked record naming this process id is taken at once',
+      () async {
+        leave(owner: '$pid $instance 77');
+        final got = (await _open(directory.path))!;
+        expect(got.length, 3);
+        await got.discard();
+        expect(folder(), isEmpty);
+      },
+      skip: claims ? 'locks are per process on this platform' : null,
+    );
+
+    test('a record that names an earlier run with this process id: taken at '
+        'once', () async {
+      if (instance == '0') {
+        markTestSkipped('No process instance is known on this platform.');
+        return;
+      }
+      leave(owner: '$pid $earlier 77');
+      final got = (await _open(directory.path))!;
+      expect(got.length, 3);
+      await got.discard();
       expect(folder(), isEmpty);
     });
 
-    test('clear and removeStaleParts remove a dead owner\'s part', () async {
+    test('a claim of an earlier run with this process id: the part is taken '
+        'at once and that claim goes with it', () async {
+      leave();
+      claim(run: earlier).writeAsStringSync('$pid $earlier 77');
+      final got = (await _open(directory.path))!;
+      expect(got.length, 3);
+      await got.discard();
+      expect(folder(), isEmpty);
+    }, skip: claims ? null : 'no claim files on this platform');
+
+    test('a claim of this run of the process that is another isolate\'s is '
+        'never taken, whatever its age', () async {
+      leave(old: true);
+      claim()
+        ..writeAsStringSync('$pid $instance 77')
+        ..setLastModifiedSync(longAgo);
+      expect(await _open(directory.path), isNull);
       final cache = _cache(directory.path);
-      for (final clear in [true, false]) {
-        leave(owner: '$pid 77', old: true);
-        claim()
-          ..writeAsStringSync('$pid 77')
-          ..setLastModifiedSync(longAgo);
-        File('${claim().path}.new')
-          ..writeAsStringSync('$pid 78')
-          ..setLastModifiedSync(longAgo);
-        if (clear) {
-          await cache.clear([_name]);
-        } else {
-          expect(
-            await cache.removeStaleParts(
-              _name,
-              Duration.zero,
-              sha256: 'cd' * 32,
-            ),
-            1,
-          );
-        }
-        expect(folder(), isEmpty, reason: clear ? 'clear' : 'removeStaleParts');
-      }
-    });
+      await cache.clear([_name]);
+      expect(
+        await cache.removeStaleParts(_name, Duration.zero, sha256: 'cd' * 32),
+        0,
+      );
+      expect(folder(), held());
+      expect(part().readAsBytesSync(), [1, 2, 3]);
+    }, skip: claims ? null : 'no claim files on this platform');
   });
 
-  group('a part that was taken over', () {
-    test(
-      'the old holder stops before it writes, and deletes nothing',
-      () async {
-        final old = (await _open(directory.path))!;
-        await old.recordStart(Uri.parse('https://x.example/$_name'), null);
-        await old.add(List.filled(100, 1));
-        // Another isolate took its owner for dead and made the claim its own.
-        claim().writeAsStringSync('$pid 4242');
-        final before = part().lengthSync();
-        await expectLater(
-          Future.sync(() => old.add(List.filled(2 << 20, 2))),
-          throwsA(isA<FileSystemException>()),
+  group('the process instance', () {
+    test('is the start time on Linux and Android, 0 elsewhere', () {
+      if (Platform.isLinux || Platform.isAndroid) {
+        expect(instance, matches(RegExp(r'^[1-9][0-9]*$')));
+        expect(
+          instance,
+          ModelCache.startTimeOf(File('/proc/self/stat').readAsStringSync()),
         );
-        await expectLater(old.reset(), throwsA(isA<FileSystemException>()));
-        await expectLater(old.close(), throwsA(isA<FileSystemException>()));
-        expect(part().lengthSync(), before);
-        await old.discard();
-        expect(folder(), [
-          _partName,
-          '$_partName.$pid.lock',
-          '$_partName.json',
-        ]);
-        expect(claim().readAsStringSync(), '$pid 4242');
-      },
-    );
-
-    test('keep and finish leave the new holder\'s files alone too', () async {
-      for (final finish in [true, false]) {
-        final old = (await _open(directory.path))!;
-        await old.add([1]);
-        await old.close();
-        claim().deleteSync();
-        final recorded = record().readAsStringSync();
-        finish ? await old.finish() : await old.keep();
-        expect(folder(), [_partName, '$_partName.json']);
-        expect(record().readAsStringSync(), recorded);
-        // The record names the old owner, which is this isolate.
-        await (await _open(directory.path))!.discard();
-        expect(folder(), isEmpty);
+      } else {
+        expect(instance, '0');
       }
+    });
+
+    test('startTimeOf reads field 22, whatever the command name holds', () {
+      const rest =
+          'S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 4242 20 21 22';
+      expect(ModelCache.startTimeOf('77 (cat) $rest'), '4242');
+      expect(ModelCache.startTimeOf('77 (my app) $rest'), '4242');
+      expect(ModelCache.startTimeOf('77 (a) b (c d) $rest\n'), '4242');
+      expect(ModelCache.startTimeOf('1 (()) R) (x) $rest'), '4242');
+      // Not a stat line, or cut short.
+      expect(ModelCache.startTimeOf(''), isNull);
+      expect(ModelCache.startTimeOf('77 cat S 1 2'), isNull);
+      expect(ModelCache.startTimeOf('77 (cat) S 1 2 3'), isNull);
+      expect(
+        ModelCache.startTimeOf('77 (cat) ${rest.replaceFirst('4242', 'x')}'),
+        isNull,
+      );
     });
   });
 
@@ -428,7 +519,7 @@ void main() {
       }
     }
 
-    for (final what in ['part', 'record', 'claim']) {
+    for (final what in ['part', 'record', if (claims) 'claim']) {
       test('a link at the name of the $what: no resumable part', () async {
         final path = switch (what) {
           'part' => part().path,

@@ -195,7 +195,7 @@ void main() {
       // `model.1.<16 hex>.part` also reads as <name>.<pid>.<hex>.part.
       put('model.1.$sha16.part');
       put('model.1.$sha16.part.json');
-      put('model.1.$sha16.part.$otherPid.lock');
+      put('model.1.$sha16.part.$otherPid.5.lock');
       // What a killed write of each file leaves (as earlier cores did too).
       put('model.4242.9f3a.part');
       put('model.1.4242.9f3a0b1c.part');
@@ -207,7 +207,7 @@ void main() {
       expect(names(), [
         'model.1.4242.9f3a0b1c.part',
         'model.1.$sha16.part',
-        'model.1.$sha16.part.$otherPid.lock',
+        'model.1.$sha16.part.$otherPid.5.lock',
         'model.1.$sha16.part.json',
       ]);
       put('model.4242.9f3a.part', old: false);
@@ -215,7 +215,7 @@ void main() {
       expect(names(), [
         'model.1.4242.9f3a0b1c.part',
         'model.1.$sha16.part',
-        'model.1.$sha16.part.$otherPid.lock',
+        'model.1.$sha16.part.$otherPid.5.lock',
         'model.1.$sha16.part.json',
       ]);
 
@@ -229,8 +229,12 @@ void main() {
         ),
         1,
       );
-      expect(names(), ['model.1.$sha16.part', 'model.1.$sha16.part.json']);
-      // ... and clear removes it with its record.
+      expect(names(), [
+        'model.1.$sha16.part',
+        'model.1.$sha16.part.$otherPid.5.lock',
+        'model.1.$sha16.part.json',
+      ]);
+      // ... and clear removes it with its record and that claim.
       await cache.clear(['model.1']);
       expect(names(), isEmpty);
     });
@@ -238,14 +242,13 @@ void main() {
     test('a part of another file with a longer name is left alone', () async {
       put('a.tflite.$sha16.part');
       put('a.tflite.$sha16.part.json');
-      put('a.tflite.$sha16.part.$otherPid.lock');
-      put('a.tflite.$sha16.part.$otherPid.lock.new');
+      put('a.tflite.$sha16.part.$otherPid.5.lock');
       put('a.tflite.12.0f.part');
       for (final other in ['a', 'tflite', 'a.tflite.$sha16', 'a.tflite.12']) {
         expect(await cache.removeStaleParts(other, Duration.zero), 0);
         await cache.clear([other]);
       }
-      expect(names(), hasLength(5));
+      expect(names(), hasLength(4));
       await cache.clear(['a.tflite']);
       expect(names(), isEmpty);
     });
@@ -279,6 +282,12 @@ void main() {
       expect(windows('cache/a.part'), r'c:\work\app\cache\a.part');
       expect(windows(r'\\Server\Share\Cache\'), r'\\server\share\cache');
       expect(windows('//Server/Share/x/../Cache'), r'\\server\share\cache');
+      // The ways people write one folder there give one form.
+      expect(windows('c:/data/cache'), windows(r'C:\DATA\Cache\'));
+      // Not supported: these keep a form of their own.
+      expect(windows(r'\Data\Cache'), r'\data\cache');
+      expect(windows('C:cache'), r'c:\cache');
+      expect(windows(r'\\?\C:\Data'), r'\\?\c:\data');
     });
 
     for (final (form, suffix) in [
@@ -314,7 +323,8 @@ void main() {
         }
         // (Creating `x/..` made the folder x.)
         List<String> files() => names().where((n) => n != 'x').toList();
-        expect(files(), hasLength(4));
+        // Two parts and a record, and a claim where there are claims.
+        expect(files(), hasLength(Platform.isWindows ? 3 : 4));
         expect(File(part.path).existsSync(), isTrue);
         expect(File(resumable.path).existsSync(), isTrue);
         await part.discard();
@@ -366,6 +376,37 @@ void main() {
       // One hash gives one stamp.
       await cache.stamp('a.tflite', sha);
       expect(File('${file.path}.verified').existsSync(), isFalse);
+    });
+
+    test('a file dated ahead of the clock is stamped all the same', () async {
+      // The clock was set back, or the file came before the device had the
+      // time: the stamp can never be newer than the file.
+      final ahead = DateTime.now().add(const Duration(hours: 3));
+      file.setLastModifiedSync(ahead);
+      await cache.hashOf(file.path);
+      await cache.stamp('a.tflite', sha);
+      expect(await cache.isStamped('a.tflite', sha, bytes.length), isTrue);
+      // A change still shows: it gives the file the time of the clock.
+      file.writeAsBytesSync(Uint8List(bytes.length));
+      expect(await cache.isStamped('a.tflite', sha, bytes.length), isFalse);
+    });
+
+    test('a file dated within a tick of the clock is hashed again', () async {
+      // Same tick as the stamp, or a moment ahead of the clock: a change in
+      // that tick would not show.
+      for (final offset in [Duration.zero, const Duration(seconds: 1)]) {
+        await cache.write('a.tflite', bytes);
+        final time = DateTime.now().add(offset);
+        file.setLastModifiedSync(time);
+        await cache.hashOf(file.path);
+        await cache.stamp('a.tflite', sha);
+        final stampFile = File('${file.path}.verified');
+        expect(stampFile.existsSync(), isTrue);
+        if (offset == Duration.zero) {
+          stampFile.setLastModifiedSync(file.lastModifiedSync());
+        }
+        expect(await cache.isStamped('a.tflite', sha, bytes.length), isFalse);
+      }
     });
 
     test('a later change of size or time is detected', () async {

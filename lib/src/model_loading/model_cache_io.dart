@@ -101,6 +101,13 @@ class ModelCache {
   /// as `dir/`, `dir/.` or `sub/../dir` is the same folder as `dir`. Links
   /// are not resolved.
   ///
+  /// On Windows this is for paths written with a drive (`C:\x`, `c:/X`,
+  /// which give the same form) or as a share (`\\server\share\x`). A path
+  /// that starts with one separator (no drive), `C:x` (relative to that
+  /// drive's current folder, read here as `C:\x`) and a `\\?\` path are not
+  /// given their full form: each still has one form of its own, but not the
+  /// form of the same folder written with a drive.
+  ///
   /// [windows] and [current] (the folder a relative path starts from)
   /// default to this platform's; tests pass them.
   static String canonicalPath(String path, {bool? windows, String? current}) {
@@ -169,30 +176,35 @@ class ModelCache {
   /// Only one holder at a time, in three layers:
   ///
   /// - In this isolate, [_heldResumables]: checked and set in one step.
-  /// - Between the isolates of a process, the claim file
-  ///   `<part>.<pid>.lock`. It is created with an exclusive create, which
-  ///   only one isolate can win, holds the winner's [_owner] and is deleted
-  ///   when the part is kept, discarded or finished. A file lock cannot do
-  ///   this: on Android, iOS, macOS and Linux it belongs to the process.
-  /// - Between processes, an exclusive lock on the record file for as long
-  ///   as the part is open. Only the isolate that has the claim opens the
-  ///   record: on those platforms, closing any handle of a file drops the
-  ///   lock the whole process has on it.
+  /// - Between the isolates of a process, where a file lock belongs to the
+  ///   whole process (Android, iOS, macOS, Linux): the claim file
+  ///   `<part>.<pid>.<process instance>.lock`, created with an exclusive
+  ///   create, which only one isolate can win. It holds the winner's
+  ///   [_owner] and is deleted when the part is kept, discarded or
+  ///   finished. Its name is this run of the process ([processInstance]),
+  ///   so what an earlier run left never stands in the way.
+  /// - Between processes (on Windows, where a lock belongs to a handle,
+  ///   also between isolates, and no claim file is made): an exclusive
+  ///   lock on the record file for as long as the part is open. Where
+  ///   there are claims, only the isolate that has the claim opens the
+  ///   record: closing any handle of a file drops the lock the whole
+  ///   process has on it.
   ///
   /// The operating system drops the lock of a process that dies, so a part
-  /// left by a killed app is free again for any process with another id,
-  /// and it has finished writing it. A claim (or a record) that names an
-  /// owner with this process's id cannot be told from a live isolate's
-  /// that way (a killed app's next run may get the same id; in a container
-  /// it often does), so it counts as live until neither it nor the part
-  /// has been written for [_ownerLife]: a live download writes to its part
-  /// all the time. After that the part is taken over. A holder that was
-  /// silent for that long after all (a suspended app) finds that the claim
-  /// is no longer its own before its next write, stops with a
-  /// [FileSystemException] and leaves every file to the new holder.
+  /// left by a killed app is free again, and it has finished writing it. A
+  /// claim is never taken from another isolate, whatever its age: there is
+  /// no way to tell that an isolate of this process is gone, and a holder
+  /// that lost its claim could not give up its lock without dropping the
+  /// new holder's. So when an isolate ends without giving its part up (it
+  /// was killed, or the app was hot restarted, in the middle of a
+  /// download), that file has no resumable part in this process until the
+  /// process ends; its downloads still work, into parts of their own. The
+  /// same holds where [processInstance] is not known (iOS, macOS) for a
+  /// part left by a killed run when this run has that run's process id.
   ///
   /// The part, its record and its claim are never opened through a link:
-  /// with a link at one of those names this returns null.
+  /// with a link at one of those names this returns null. So it does, for
+  /// this call only, when [processInstance] could not be read.
   Future<ModelResumablePartSink?> openResumablePart(
     String fileName, {
     required String sha256,
@@ -235,13 +247,6 @@ class ModelCache {
           length == 0 ? null : origin,
         );
         await sink._writeRecord();
-        if (!await hold.stillHeld()) {
-          // The claim went while the part was opened (a clean-up took it
-          // for a dead owner's): the part is another download's now.
-          await raf.close();
-          await hold.release(keep: true);
-          return null;
-        }
         _openParts.add(hold.key);
         return sink;
       } catch (_) {
@@ -263,28 +268,78 @@ class ModelCache {
   static const String _recordSuffix = '.json';
 
   /// The suffix of the claim next to a resumable part, after the process
-  /// id: `<part>.<pid>.lock`.
+  /// id and the process instance: `<part>.<pid>.<instance>.lock`.
   static const String _claimSuffix = '.lock';
 
-  /// The suffix of a claim that is being put in the place of a dead
-  /// owner's: `<part>.<pid>.lock.new`.
-  static const String _pendingSuffix = '.new';
+  /// Whether a file lock belongs to the whole process, so that the
+  /// isolates of a process need the claim file to tell who holds a part.
+  /// False on Windows, where a lock belongs to the handle that took it.
+  static final bool _locksPerProcess = !Platform.isWindows;
 
-  /// How long after the last write to a part (or to its claim or record) an
-  /// owner with this process's id still counts as live.
+  /// How long after the last write to a part (or to its record) an owner
+  /// that only the record names (see [_recordedOwnerMayLive]) still counts
+  /// as live.
   static const Duration _ownerLife = Duration(hours: 1);
+
+  /// How old another process's claim must be before it is removed by the
+  /// holder of the record's lock ([_Hold.release]). A younger one may
+  /// belong to a process that has just created it and is about to take the
+  /// lock; that takes a few file operations.
+  static const Duration _claimSetup = Duration(seconds: 10);
 
   /// Where the lock of a record file sits: one byte far past its content,
   /// so on Windows (where a lock is mandatory) the content stays readable.
   static const int _lockAt = 1 << 30;
 
-  /// This isolate's name in the claim and the record of a part it holds:
-  /// the process id, then a number that tells its isolates apart.
-  static final String _owner = '$pid ${_random.nextInt(1 << 32)}';
+  /// What tells this run of the process from an earlier one that had the
+  /// same process id (in a container every run may have the same): on
+  /// Linux and Android the time the process started, field 22 of
+  /// `/proc/self/stat`, in clock ticks since the system started. `0` on
+  /// the other platforms, and where there is no such file: no such thing
+  /// is known there. Null when the file is there but could not be read
+  /// this time; nothing is assumed then (see [openResumablePart]), since
+  /// every isolate of a process must arrive at the same value.
+  static String? get processInstance {
+    final known = _processInstance;
+    if (known != null) return known;
+    if (!Platform.isLinux && !Platform.isAndroid) return _processInstance = '0';
+    try {
+      final stat = File('/proc/self/stat').readAsStringSync();
+      return _processInstance = startTimeOf(stat) ?? '0';
+    } on PathNotFoundException {
+      return _processInstance = '0';
+    } on Exception {
+      return null;
+    }
+  }
 
-  /// Takes the resumable part at [partPath] for this isolate: its claim,
-  /// then the lock of its record. Null when another download holds it, or
-  /// when the part, the record or the claim is a link.
+  static String? _processInstance;
+
+  /// Field 22 (`starttime`) of the Linux `/proc/<pid>/stat` line [stat], or
+  /// null when it is not a number there. It is counted from the last `)`:
+  /// field 2, the command name, may itself hold spaces and parentheses.
+  static String? startTimeOf(String stat) {
+    final end = stat.lastIndexOf(')');
+    if (end < 0) return null;
+    // The first of these is field 3.
+    final fields = stat.substring(end + 1).trim().split(RegExp(r'\s+'));
+    if (fields.length < 20) return null;
+    final start = fields[19];
+    return RegExp(r'^[0-9]+$').hasMatch(start) ? start : null;
+  }
+
+  static final int _isolateNumber = _random.nextInt(1 << 32);
+
+  /// This isolate's name in the claim and the record of a part it holds:
+  /// the process id, the [processInstance] and a number that tells the
+  /// isolates of the process apart. Only used once [processInstance] is
+  /// known.
+  static String get _owner => '$pid $processInstance $_isolateNumber';
+
+  /// Takes the resumable part at [partPath] for this isolate: its claim
+  /// (where there are claims), then the lock of its record. Null when
+  /// another download holds it, when the part, the record or the claim is
+  /// a link, or when [processInstance] could not be read.
   static Future<_Hold?> _hold(String partPath) async {
     final key = canonicalPath(partPath);
     // Checked and added with no await between: one holder in this isolate.
@@ -298,75 +353,54 @@ class ModelCache {
   }
 
   static Future<_Hold?> _claimAndLock(String key, String partPath) async {
+    final instance = processInstance;
+    if (instance == null) return null;
     final record = File('$partPath$_recordSuffix');
-    final claim = File('$partPath.$pid$_claimSuffix');
-    for (final path in [partPath, record.path, claim.path]) {
+    final claim = _locksPerProcess
+        ? File('$partPath.$pid.$instance$_claimSuffix')
+        : null;
+    for (final path in [partPath, record.path, ?claim?.path]) {
       if (await FileSystemEntity.isLink(path)) return null;
     }
-    if (!await _claim(claim, partPath)) return null;
+    if (claim != null && !await _claim(claim)) return null;
+    // Whether the claim is (still) this isolate's to delete.
+    var claimed = claim != null;
+    RandomAccessFile? raf;
     try {
       final lock = await _lockRecord(record);
-      if (lock != null) {
-        final (raf, recorded) = lock;
-        final owner = recorded['owner'];
-        // A record written while a part was held names its owner, and keeps
-        // it when the app is killed. One of this process without a claim
-        // is treated as a claim is: live until the part goes unwritten.
-        final held =
-            owner is String &&
-            owner != _owner &&
-            owner.split(' ').first == '$pid' &&
-            await _writtenLately([record.path, partPath]);
-        if (!held) return _Hold(key, claim, record, raf, recorded);
-        await raf.close();
+      if (lock == null) return null;
+      raf = lock.$1;
+      // Before anything is written: the holder of the lock may have removed
+      // the claim while this isolate had not locked the record yet (see
+      // [_Hold.release]). From here on nobody else has the lock, so nobody
+      // removes it.
+      if (claim != null && await _claimIsOwn(claim) == false) {
+        claimed = false;
+        return null;
       }
-    } catch (_) {
-      await _deleteQuietly(claim);
-      rethrow;
+      if (await _recordedOwnerMayLive(lock.$2, record.path, partPath)) {
+        return null;
+      }
+      final hold = _Hold(key, partPath, claim, record, lock.$1, lock.$2);
+      raf = null;
+      claimed = false;
+      return hold;
+    } finally {
+      await raf?.close();
+      if (claimed) await _deleteQuietly(claim!);
     }
-    await _deleteQuietly(claim);
-    return null;
   }
 
   /// Makes [claim] this isolate's: the file that tells the isolates of this
-  /// process which of them holds the part at [partPath]. False when another
-  /// isolate has it.
+  /// run of the process which of them holds a part. False when another
+  /// isolate has it; it is never taken from one (see [openResumablePart]).
   ///
-  /// A claim that neither it nor the part has been written to for
-  /// [_ownerLife] was left by a process with this id that was killed (or
-  /// by an isolate that ended without giving it up). It is replaced, not
-  /// deleted and created again: two isolates that find it at the same time
-  /// would each delete the other's new claim. The new claim is created
-  /// under a second name, which only one of them can do, and renamed over
-  /// the old one while that name is held, so the claim is never missing
-  /// and never the wrong isolate's.
-  static Future<bool> _claim(File claim, String partPath) async {
+  /// A claim that already holds this isolate's [_owner] is its own, left
+  /// when a release could not delete it: the isolate has the part's key in
+  /// [_heldResumables], so no other download of this isolate is using it.
+  static Future<bool> _claim(File claim) async {
     if (await _createClaim(claim)) return true;
-    if (!await _ownerGone(claim.path, partPath)) return false;
-    final pending = File('${claim.path}$_pendingSuffix');
-    if (!await _createClaim(pending)) {
-      // Another isolate is replacing the claim, unless that name was left
-      // by a process killed while it did (it is held for an instant only).
-      if (await _writtenLately([pending.path])) return false;
-      await _deleteQuietly(pending);
-      if (!await _createClaim(pending)) return false;
-    }
-    try {
-      final type = (await FileStat.stat(claim.path)).type;
-      if (type == FileSystemEntityType.notFound) {
-        // Given up meanwhile: free for whoever creates it first.
-        await _deleteQuietly(pending);
-        return await _createClaim(claim);
-      }
-      if (await _ownerGone(claim.path, partPath)) {
-        await pending.rename(claim.path);
-        return true;
-      }
-    } on FileSystemException {
-      // The claim could not be replaced: not this isolate's.
-    }
-    await _deleteQuietly(pending);
-    return false;
+    return await _claimIsOwn(claim) == true;
   }
 
   /// Creates [file], which must not exist, holding [_owner]. False when it
@@ -386,31 +420,53 @@ class ModelCache {
     }
   }
 
-  /// Whether the owner that the claim at [claimPath] names has stopped
-  /// writing to the part at [partPath]: neither file was written within
-  /// [_ownerLife].
-  ///
-  /// On Windows, where a file that is open for writing may show its new
-  /// modification time only once it is closed, the record must also be
-  /// unlocked: a lock is per handle there, so a locked record has a live
-  /// holder (and opening the record without the claim costs nobody a lock).
-  static Future<bool> _ownerGone(String claimPath, String partPath) async {
-    if (await _writtenLately([claimPath, partPath])) return false;
-    if (!Platform.isWindows) return true;
-    final record = File('$partPath$_recordSuffix');
-    if (!await record.exists()) return true;
-    final lock = await _lockRecord(record);
-    if (lock == null) return false;
-    await lock.$1.close();
-    return true;
+  /// Whether [claim] holds this isolate's [_owner]: false when it is gone
+  /// or holds something else (another isolate's owner, or nothing yet),
+  /// null when it could not be read, which says nothing about whose it is.
+  static Future<bool?> _claimIsOwn(File claim) async {
+    try {
+      return await claim.readAsString() == _owner;
+    } on PathNotFoundException {
+      return false;
+    } on Exception {
+      return null;
+    }
   }
 
-  /// Whether one of the files at [paths] was written within [_ownerLife]
-  /// (a time in the future, after a clock change, counts by its distance).
-  static Future<bool> _writtenLately(List<String> paths) async {
+  /// Whether the owner that [recorded] (the content of the locked record
+  /// at [recordPath]) names may still be writing the part at [partPath].
+  ///
+  /// On Windows a lock belongs to the handle that took it, so holding the
+  /// lock already proves no other isolate or process holds the part. On
+  /// POSIX a record names its owner while the part is held, and keeps the
+  /// name when the app is killed: holding the lock proves another process
+  /// is gone, and another [processInstance] proves an earlier run with this
+  /// process id is gone. One of this very run has a claim and this isolate
+  /// would not be here, unless that claim was deleted by hand: it then
+  /// counts as live while the part or the record was written within
+  /// [_ownerLife], since a live download writes to its part all the time.
+  static Future<bool> _recordedOwnerMayLive(
+    Map<String, Object?> recorded,
+    String recordPath,
+    String partPath,
+  ) async {
+    if (!_locksPerProcess) return false;
+    final owner = recorded['owner'];
+    if (owner is! String || owner == _owner) return false;
+    final fields = owner.split(' ');
+    if (fields.first != '$pid') return false;
+    // `<pid> <instance> <number>`; `0` and an owner without one: unknown.
+    final instance = fields.length > 2 ? fields[1] : '0';
+    if (instance != '0' &&
+        processInstance != '0' &&
+        instance != processInstance) {
+      return false;
+    }
     final now = DateTime.now();
-    for (final path in paths) {
+    for (final path in [recordPath, partPath]) {
       final stat = await FileStat.stat(path);
+      // A time in the future (the clock was set back) counts by its
+      // distance.
       if (stat.type != FileSystemEntityType.notFound &&
           now.difference(stat.modified).abs() < _ownerLife) {
         return true;
@@ -420,8 +476,8 @@ class ModelCache {
   }
 
   /// Opens and locks [record], and returns it with its content. Null when
-  /// another process holds the lock. Only for the isolate that has the
-  /// claim of the part (and, on Windows, for [_ownerGone]).
+  /// another process (on Windows, any other handle) holds the lock. Where
+  /// there are claims, only for the isolate that has the claim of the part.
   static Future<(RandomAccessFile, Map<String, Object?>)?> _lockRecord(
     File record,
   ) async {
@@ -451,9 +507,9 @@ class ModelCache {
     return (raf, content);
   }
 
-  /// Deletes the resumable part at [partPath], its record and this
-  /// process's claim when no download holds them. Returns whether they were
-  /// deleted.
+  /// Deletes the resumable part at [partPath], its record and the claims
+  /// other runs left next to it, when no download holds the part. Returns
+  /// whether they were deleted.
   static Future<bool> _removeResumable(String partPath) async {
     final hold = await _hold(partPath);
     if (hold == null) return false;
@@ -597,6 +653,14 @@ class ModelCache {
   /// file's last change (one second on HFS+ and FAT) cannot tell a later
   /// change in that tick apart, so it does not count: the file is hashed
   /// once more and stamped again, as git treats a "racily clean" file.
+  ///
+  /// So the stamp must be newer than the file. A file whose modification
+  /// time is ahead of the clock (the clock was set back, or the file was
+  /// written before the device had the time) would then never count, and be
+  /// hashed on every start. Its stamp counts while that time is still more
+  /// than [_clockTick] ahead: until the clock gets there, any change gives
+  /// the file an earlier time, which shows. Once the clock has passed it,
+  /// the file is hashed once more and its new stamp is newer than it.
   Future<bool> isStamped(String fileName, String sha256, int size) async {
     final target = await _file(fileName);
     try {
@@ -606,7 +670,8 @@ class ModelCache {
       final stamped = await stampFile.stat();
       return stat.type == FileSystemEntityType.file &&
           stat.size == size &&
-          stat.modified.isBefore(stamped.modified) &&
+          (stat.modified.isBefore(stamped.modified) ||
+              stat.modified.isAfter(DateTime.now().add(_clockTick))) &&
           stamp ==
               '${sha256.toLowerCase()} $size '
                   '${stat.modified.millisecondsSinceEpoch}';
@@ -614,6 +679,9 @@ class ModelCache {
       return false;
     }
   }
+
+  /// The coarsest step of a file's modification time (FAT: two seconds).
+  static const Duration _clockTick = Duration(seconds: 2);
 
   /// The size and SHA-256 of the file at [path], read in chunks (the file
   /// is never held whole in memory). Null when there is no such file.
@@ -659,10 +727,9 @@ class ModelCache {
   /// The resumable part ([openResumablePart]) for [sha256] is kept for
   /// [resumableAge] (default: [age]); a resumable part of any other
   /// version of the file can never be continued and goes at once. One that
-  /// a download holds is never deleted, and one whose owner died is deleted
-  /// as [openResumablePart] would take it. The claims other processes left
-  /// next to a part go with it, or once neither they nor the part have been
-  /// written for an hour.
+  /// a download holds is never deleted; one that [openResumablePart] would
+  /// hand out is. The claims that killed processes left next to a part go
+  /// with it (and whenever the part is next kept, discarded or finished).
   ///
   /// A `.part` file is only ever taken for [fileName]'s when the name
   /// before its suffix is exactly [fileName]: the suffix of a resumable
@@ -681,39 +748,33 @@ class ModelCache {
     final current = sha256 == null
         ? null
         : '$fileName.${sha256.toLowerCase().substring(0, 16)}.part';
-    // Each resumable part met, and whether it was removed.
-    final resumables = <String, bool>{};
+    final resumables = <String>{};
     var removed = 0;
     try {
       await for (final entity in directory.list(followLinks: false)) {
         if (entity is! File) continue;
         final path = entity.path;
         final name = _nameOf(path);
-        final resumable = _resumableOf(name, names);
+        final resumable = _resumablePartOf(name, names);
         if (resumable != null) {
-          final partPath = '${directory.path}$separator${resumable.part}';
-          var gone = resumables[partPath];
-          if (gone == null) {
-            var keep = false;
-            if (resumable.part == current) {
-              try {
-                // The part's own time: its record is written once, at the
-                // start, and the part at every write.
-                final part = File(partPath);
-                final modified = await part.exists()
-                    ? (await part.stat()).modified
-                    : (await entity.stat()).modified;
-                keep =
-                    DateTime.now().difference(modified) < (resumableAge ?? age);
-              } on FileSystemException {
-                keep = true;
+          final partPath = '${directory.path}$separator$resumable';
+          if (!resumables.add(partPath)) continue;
+          if (resumable == current) {
+            try {
+              // The part's own time: its record is written once, at the
+              // start, and the part at every write.
+              final part = File(partPath);
+              final modified = await part.exists()
+                  ? (await part.stat()).modified
+                  : (await entity.stat()).modified;
+              if (DateTime.now().difference(modified) < (resumableAge ?? age)) {
+                continue;
               }
+            } on FileSystemException {
+              continue;
             }
-            gone = !keep && await _removeResumable(partPath);
-            resumables[partPath] = gone;
-            if (gone) removed++;
           }
-          await _sweepClaim(entity, resumable, partPath, gone);
+          if (await _removeResumable(partPath)) removed++;
           continue;
         }
         if (!_isPartOf(name, names) ||
@@ -747,17 +808,16 @@ class ModelCache {
   /// `.part` files a write of one of them left behind
   /// (`<name>.<pid>.<suffix>.part`, after a crash), with the resumable
   /// `<name>.<sha>.part` files, their `.part.json` records and their
-  /// `.part.<pid>.lock` claims.
+  /// `.part.<pid>.<instance>.lock` claims.
   ///
   /// A `.part` file this isolate has open is left alone. So is a resumable
-  /// part a running download holds, with its record and claim: one this
-  /// isolate holds, one whose record another process has locked, and one
-  /// claimed by another isolate of this process that wrote to it within
-  /// the last hour. A resumable part whose owner died is removed: at once
-  /// when that owner had another process id, and when it had this process's
-  /// id (a killed app's next run can get the same one), by a clear made
-  /// more than an hour after the part was last written, since until then
-  /// it cannot be told from a live isolate's.
+  /// part that a download holds, with its record and claims: one this
+  /// isolate holds, one whose record another process (on Windows, any other
+  /// handle) has locked, and one that an isolate of this process has
+  /// claimed. That claim also stands when its isolate ended without giving
+  /// the part up; the part is then removed by a clear in a later run of the
+  /// app (see [openResumablePart]). Every other resumable part is removed,
+  /// whoever left it.
   ///
   /// Nothing else in the folder is touched: it may be the app's own folder
   /// (passed as `cacheDirectory:`) or hold another package's files.
@@ -829,28 +889,22 @@ class ModelCache {
 
   Future<void> _clearIn(Directory directory, Set<String> names) async {
     final separator = Platform.pathSeparator;
-    // Each resumable part met, and whether it was removed.
-    final resumables = <String, bool>{};
+    final resumables = <String>{};
     try {
       await for (final entity in directory.list(followLinks: false)) {
         if (entity is! File) continue;
         final path = entity.path;
         final name = _nameOf(path);
         if (_openParts.contains(canonicalPath(path))) continue;
-        final resumable = _resumableOf(name, names);
+        final resumable = _resumablePartOf(name, names);
         if (resumable != null) {
-          final partPath = '${directory.path}$separator${resumable.part}';
-          var gone = resumables[partPath];
-          if (gone == null) {
-            try {
-              gone = await _removeResumable(partPath);
-            } on FileSystemException {
-              // In use: left for the next clear.
-              gone = false;
-            }
-            resumables[partPath] = gone;
+          final partPath = '${directory.path}$separator$resumable';
+          if (!resumables.add(partPath)) continue;
+          try {
+            await _removeResumable(partPath);
+          } on FileSystemException {
+            // In use: left for the next clear.
           }
-          await _sweepClaim(entity, resumable, partPath, gone);
           continue;
         }
         if (names.contains(name) ||
@@ -880,52 +934,20 @@ class ModelCache {
   }
 
   /// The shape of a resumable part and of the files next to it:
-  /// `.<16 hex digits>.part`, then nothing, `.json` (its record),
-  /// `.<pid>.lock` (a claim) or `.<pid>.lock.new` (a claim being put in
-  /// place).
+  /// `.<16 hex digits>.part`, then nothing, `.json` (its record) or
+  /// `.<pid>.<process instance>.lock` (a claim).
   static final RegExp _resumableSuffix = RegExp(
-    r'(\.[0-9a-f]{16}\.part)(?:\.json|\.([0-9]+)\.lock(\.new)?)?$',
+    r'(\.[0-9a-f]{16}\.part)(?:\.json|\.[0-9]+\.[0-9]+\.lock)?$',
   );
 
-  /// When [name] is a resumable part of one of [names], or its record or a
-  /// claim of it: the name of the part and, for a claim, the process id in
-  /// its name and whether it is one being put in place. Null otherwise.
-  static ({String part, String? claimant, bool pending})? _resumableOf(
-    String name,
-    Set<String> names,
-  ) {
+  /// The name of the resumable part [name] is (or is the record or a claim
+  /// of) for one of [names], or null.
+  static String? _resumablePartOf(String name, Set<String> names) {
     final match = _resumableSuffix.firstMatch(name);
     if (match == null || !names.contains(name.substring(0, match.start))) {
       return null;
     }
-    return (
-      part: name.substring(0, match.start) + match.group(1)!,
-      claimant: match.group(2),
-      pending: match.group(3) != null,
-    );
-  }
-
-  /// Deletes the claim [entity] (nothing for a part or a record) when its
-  /// part at [partPath] was just removed ([gone]), or when neither it nor
-  /// the part has been written for [_ownerLife]: its process is gone, or
-  /// has long finished.
-  ///
-  /// Never this process's own claim: only its holder gives it up, and only
-  /// [_claim] replaces a dead one, so that no isolate loses a claim it has
-  /// just taken. A process whose claim is deleted here while it takes the
-  /// part finds out before it writes ([_Hold.stillHeld]).
-  static Future<void> _sweepClaim(
-    File entity,
-    ({String part, String? claimant, bool pending}) resumable,
-    String partPath,
-    bool gone,
-  ) async {
-    final claimant = resumable.claimant;
-    if (claimant == null) return;
-    if (claimant == '$pid' && !resumable.pending) return;
-    if (gone || await _ownerGone(entity.path, partPath)) {
-      await _deleteQuietly(entity);
-    }
+    return name.substring(0, match.start) + match.group(1)!;
   }
 
   static bool _isStampOf(String name, Set<String> names) =>
@@ -1063,16 +1085,26 @@ class _FileSink implements ModelPartSink {
   }
 }
 
-/// A resumable part this isolate holds: its claim file and its locked
-/// record (see [ModelCache.openResumablePart]).
+/// A resumable part this isolate holds: its claim file (where there are
+/// claims) and its locked record (see [ModelCache.openResumablePart]).
 class _Hold {
-  _Hold(this.key, this.claim, this.record, this.recordRaf, this.recorded);
+  _Hold(
+    this.key,
+    this.partPath,
+    this.claim,
+    this.record,
+    this.recordRaf,
+    this.recorded,
+  );
 
   /// The part's [ModelCache.canonicalPath], in [ModelCache._heldResumables].
   final String key;
 
-  /// The claim file, which holds [ModelCache._owner].
-  final File claim;
+  /// The path of the part.
+  final String partPath;
+
+  /// The claim file, which holds [ModelCache._owner]; null on Windows.
+  final File? claim;
 
   /// The record file, and its open, locked handle.
   final File record;
@@ -1081,43 +1113,65 @@ class _Hold {
   /// What the record held when it was locked.
   final Map<String, Object?> recorded;
 
-  /// Whether the claim still names this isolate. False once another
-  /// download has taken the part over (it took this isolate's owner for a
-  /// dead one) or a clean-up has removed the claim: the part, the record
-  /// and the claim are then another download's, and are left alone.
-  Future<bool> stillHeld() async {
-    try {
-      return await claim.readAsString() == ModelCache._owner;
-    } on Exception {
-      return false;
-    }
-  }
-
   /// Gives the part up. Unless [keep], deletes [part] and the record. The
   /// record is closed first (Windows cannot delete an open file) and after
   /// the part (while it is locked, no other process takes the part); the
   /// claim goes last, so that no other isolate takes the part before the
-  /// rest is done. When the claim is no longer this isolate's, nothing is
-  /// deleted.
+  /// rest is done.
+  ///
+  /// While the record is still locked, the claims that other runs left
+  /// next to the part are removed ([_removeOtherClaims]).
   ///
   /// Closing the record drops the lock this whole process has on it (on
   /// Android, iOS, macOS and Linux), which is this isolate's: no other
   /// isolate opens the record without the claim.
   Future<void> release({required bool keep, File? part}) async {
     try {
-      final held = await stillHeld();
-      if (held && !keep && part != null) await ModelCache._deleteQuietly(part);
+      if (!keep && part != null) await ModelCache._deleteQuietly(part);
+      await _removeOtherClaims();
       try {
         await recordRaf.close();
       } on FileSystemException {
         // Closed already.
       }
-      if (held) {
-        if (!keep) await ModelCache._deleteQuietly(record);
-        await ModelCache._deleteQuietly(claim);
-      }
+      if (!keep) await ModelCache._deleteQuietly(record);
+      if (claim != null) await ModelCache._deleteQuietly(claim!);
     } finally {
       ModelCache._heldResumables.remove(key);
+    }
+  }
+
+  /// Deletes the claims of this part that are not this run's: the ones a
+  /// killed process left, which nothing else would remove.
+  ///
+  /// This isolate has the record's lock, so no other process holds the
+  /// part. A claim with this process id and another process instance is an
+  /// earlier run's and goes at once. One of another process goes once it
+  /// is [ModelCache._claimSetup] old: a younger one may belong to a
+  /// process that has just created it and will find the record locked, or
+  /// find its claim gone, and give up either way.
+  Future<void> _removeOtherClaims() async {
+    final separator = Platform.pathSeparator;
+    final folder = partPath.substring(0, partPath.lastIndexOf(separator));
+    final prefix = '${partPath.substring(folder.length + 1)}.';
+    final own = '$pid.${ModelCache.processInstance}${ModelCache._claimSuffix}';
+    try {
+      final files = Directory(folder).list(followLinks: false);
+      await for (final entity in files) {
+        if (entity is! File) continue;
+        final name = ModelCache._nameOf(entity.path);
+        if (!name.startsWith(prefix)) continue;
+        final rest = name.substring(prefix.length);
+        final match = RegExp(r'^([0-9]+)\.[0-9]+\.lock$').firstMatch(rest);
+        if (match == null || rest == own) continue;
+        if (match.group(1) != '$pid') {
+          final age = DateTime.now().difference((await entity.stat()).modified);
+          if (age.abs() < ModelCache._claimSetup) continue;
+        }
+        await ModelCache._deleteQuietly(entity);
+      }
+    } on FileSystemException {
+      // The folder cannot be listed: the claims stay for a later release.
     }
   }
 }
@@ -1125,11 +1179,6 @@ class _Hold {
 /// The resumable part of [ModelCache.openResumablePart]: a [_FileSink] that
 /// starts after the bytes the file holds, and holds the claim of the part
 /// and the lock of its record until it is kept, discarded or finished.
-///
-/// Before every write to the file it checks that the claim is still this
-/// isolate's, and throws a [FileSystemException] when it is not: another
-/// download has taken the part over, and from then on this sink changes and
-/// deletes nothing.
 class _ResumablePart extends _FileSink implements ModelResumablePartSink {
   _ResumablePart(
     super._file,
@@ -1171,31 +1220,8 @@ class _ResumablePart extends _FileSink implements ModelResumablePartSink {
     return hash;
   }
 
-  Future<void> _checkHeld() async {
-    if (!await _hold.stillHeld()) {
-      throw FileSystemException(
-        'Another download took over this .part file',
-        _file.path,
-      );
-    }
-  }
-
-  @override
-  Future<void> _writeBuffer() async {
-    if (_buffered == 0) return;
-    await _checkHeld();
-    await super._writeBuffer();
-  }
-
-  @override
-  Future<void> reset() async {
-    await _checkHeld();
-    await super.reset();
-  }
-
   @override
   Future<void> recordStart(Uri uri, String? validator) async {
-    await _checkHeld();
     _origin = (uri: uri, validator: validator);
     await _writeRecord();
   }
@@ -1244,18 +1270,17 @@ class _ResumablePart extends _FileSink implements ModelResumablePartSink {
     await _release(keep: false);
   }
 
-  /// Gives the part up: kept with its record, or deleted with it. Nothing
-  /// is written or deleted when another download has taken the part over.
+  /// Gives the part up: kept with its record, or deleted with it.
   Future<void> _release({required bool keep}) async {
     if (_released) return;
     _released = true;
-    if (keep && await _hold.stillHeld()) {
+    if (keep) {
       try {
         await _writeRecord(owned: false);
       } on FileSystemException {
-        // The owner stays recorded: other isolates of a process with this
-        // id leave the part alone until it has gone unwritten for
-        // [ModelCache._ownerLife].
+        // The owner stays recorded. It is this isolate's, so this isolate
+        // takes the part again; see [ModelCache._recordedOwnerMayLive] for
+        // the others.
       }
     }
     await _hold.release(keep: keep, part: _file);
