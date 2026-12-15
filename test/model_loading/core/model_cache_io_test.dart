@@ -170,6 +170,79 @@ void main() {
     });
   });
 
+  group('paths', () {
+    final sep = Platform.pathSeparator;
+
+    test('canonicalPath gives one form to every way of naming a folder', () {
+      String posix(String path) =>
+          ModelCache.canonicalPath(path, windows: false, current: '/work/app');
+      expect(posix('/data/cache'), '/data/cache');
+      expect(posix('/data/cache/'), '/data/cache');
+      expect(posix('/data//cache/./'), '/data/cache');
+      expect(posix('/data/x/../cache/a.part'), '/data/cache/a.part');
+      expect(posix('cache/a.part'), '/work/app/cache/a.part');
+      expect(posix('./cache/../cache/'), '/work/app/cache');
+      expect(posix('/../x'), '/x');
+      expect(posix('/'), '/');
+      // A backslash is an ordinary character there, and case matters.
+      expect(posix(r'/data\Cache'), r'/data\Cache');
+
+      String windows(String path) => ModelCache.canonicalPath(
+        path,
+        windows: true,
+        current: r'C:\Work\App',
+      );
+      expect(windows(r'C:\Data\Cache'), r'c:\data\cache');
+      expect(windows('C:/Data/Cache/'), r'c:\data\cache');
+      expect(windows(r'c:\data\.\x\..\CACHE\\a.part'), r'c:\data\cache\a.part');
+      expect(windows('cache/a.part'), r'c:\work\app\cache\a.part');
+      expect(windows(r'\\Server\Share\Cache\'), r'\\server\share\cache');
+      expect(windows('//Server/Share/x/../Cache'), r'\\server\share\cache');
+    });
+
+    for (final (form, suffix) in [
+      ('ending in a separator', sep),
+      ('ending in two separators', '$sep$sep'),
+      ('ending in a dot', '$sep.'),
+      ('through ..', '${sep}x$sep..'),
+    ]) {
+      test('a folder $form: open parts are still left alone', () async {
+        final nested = '${directory.path}${sep}nested';
+        final odd = ModelCache(
+          packageName: 'model_cache_io_test',
+          releaseTag: 'models-test',
+          directory: '$nested$suffix',
+        );
+        final sha = 'ab' * 32;
+        final part = await odd.openPart('a.tflite');
+        final resumable = (await odd.openResumablePart(
+          'a.tflite',
+          sha256: sha,
+          size: 10,
+        ))!;
+        await part.add([1]);
+        await resumable.add([2]);
+        // Under either name of the folder.
+        for (final clearing in [odd, cache]) {
+          expect(await clearing.removeStaleParts('a.tflite', Duration.zero), 0);
+          await clearing.clear(['a.tflite']);
+          expect(
+            await clearing.openResumablePart('a.tflite', sha256: sha, size: 10),
+            isNull,
+          );
+        }
+        // (Creating `x/..` made the folder x.)
+        List<String> files() => names().where((n) => n != 'x').toList();
+        expect(files(), hasLength(4));
+        expect(File(part.path).existsSync(), isTrue);
+        expect(File(resumable.path).existsSync(), isTrue);
+        await part.discard();
+        await resumable.discard();
+        expect(files(), isEmpty);
+      });
+    }
+  });
+
   test('delete removes one file', () async {
     await cache.write('a.tflite', Uint8List.fromList([1]));
     await cache.write('b.tflite', Uint8List.fromList([2]));
