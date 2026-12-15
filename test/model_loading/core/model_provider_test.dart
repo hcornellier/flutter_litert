@@ -634,6 +634,93 @@ void main() {
       expect(requests, hasLength(1));
     });
 
+    group('a call that joins a running download', () {
+      // 1024 bytes at once, the other 3072 once [gate] opens.
+      ModelFetcher gated(Completer<void> gate) => FakeFetcher((r) async {
+        requests.add(r);
+        final bytes = testFiles[r.pathSegments.last]!;
+        return ModelFetchResponse(
+          statusCode: 200,
+          contentLength: bytes.length,
+          body: () async* {
+            yield bytes.sublist(0, 1024);
+            await gate.future;
+            for (var at = 1024; at < bytes.length; at += 1024) {
+              yield bytes.sublist(at, at + 1024);
+            }
+          }(),
+        );
+      });
+
+      /// Collects the progress of one call and opens [gate] at its first
+      /// event, so that the rest of the file comes only once this call
+      /// follows the download.
+      ModelDownloadProgressCallback following(
+        List<int> events,
+        Completer<void> gate,
+      ) => (progress) {
+        events.add(progress.fileBytes);
+        if (!gate.isCompleted) gate.complete();
+      };
+
+      /// Opens [gate] after a while whatever happens: a call that gets no
+      /// progress then fails on what it expected instead of hanging.
+      Timer fallback(Completer<void> gate) =>
+          Timer(const Duration(seconds: 5), () {
+            if (!gate.isCompleted) gate.complete();
+          });
+
+      test('download() after load() gets the progress', () async {
+        final gate = Completer<void>();
+        final models = download(fetcher: gated(gate));
+        final events = <int>[];
+        // download() looks at the cache first, so load() starts the
+        // download and download() joins it.
+        final loading = models.load('a.tflite');
+        final downloading = models.download([
+          'a.tflite',
+        ], onProgress: following(events, gate));
+        final timer = fallback(gate);
+        expect(await loading, testFiles['a.tflite']);
+        await downloading;
+        timer.cancel();
+        // Each chunk once, joined before or after the first one, and the
+        // last event of download().
+        expect(events, [1024, 2048, 3072, 4096, 4096]);
+        expect(requests, hasLength(1));
+      });
+
+      test(
+        'a second download() gets the bytes so far, then the rest',
+        () async {
+          final gate = Completer<void>();
+          final models = download(fetcher: gated(gate));
+          final first = <int>[];
+          final started = Completer<void>();
+          final downloading = models.download(
+            ['a.tflite'],
+            onProgress: (progress) {
+              first.add(progress.fileBytes);
+              if (!started.isCompleted) started.complete();
+            },
+          );
+          // The first chunk has been reported: the second call is late.
+          await started.future;
+          expect(first, [1024]);
+          final second = <int>[];
+          final joining = models.download([
+            'a.tflite',
+          ], onProgress: following(second, gate));
+          final timer = fallback(gate);
+          await Future.wait([downloading, joining]);
+          timer.cancel();
+          expect(first, [1024, 2048, 3072, 4096, 4096]);
+          expect(second, [1024, 2048, 3072, 4096, 4096]);
+          expect(requests, hasLength(1));
+        },
+      );
+    });
+
     test('a corrupt cache entry is ignored and downloaded again', () async {
       final cache = ModelCache(
         packageName: 'pkg_a',

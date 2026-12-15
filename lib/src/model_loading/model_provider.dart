@@ -163,6 +163,10 @@ abstract class ModelProvider {
   final Map<String, Future<Uint8List>> _inFlight = {};
   final Map<String, Future<String>> _inFlightFiles = {};
 
+  /// The progress of the running download of each file, for every call
+  /// that waits for it.
+  final Map<String, _SharedProgress> _progress = {};
+
   /// A `.part` file not written to for this long was left by a process
   /// that died mid-download, and is deleted before a new download of the
   /// same file starts.
@@ -245,6 +249,10 @@ abstract class ModelProvider {
   /// with [ModelErrorReason.notBundled], before anything is downloaded.
   /// [onProgress] always receives a last event with a fraction of 1.0 on
   /// success.
+  ///
+  /// A file that another call ([load], [loadFile] or [download]) is
+  /// downloading already is not fetched again: this call waits for that
+  /// download, and [onProgress] follows it from the bytes it has so far.
   Future<void> download(
     Iterable<String> files, {
     ModelDownloadProgressCallback? onProgress,
@@ -302,7 +310,8 @@ abstract class ModelProvider {
   /// The file is verified against its SHA-256 once; a stamp next to it then
   /// lets later calls skip hashing it again while its size and modification
   /// time are unchanged. [onProgress] works as in [download] (with one
-  /// file) and receives a last event with a fraction of 1.0 on success.
+  /// file) and receives a last event with a fraction of 1.0 on success;
+  /// it also follows a download of [file] that another call started.
   ///
   /// Throws the package's model exception when the file cannot be
   /// downloaded or stored, [UnsupportedError] on the web, in the bundled
@@ -469,13 +478,26 @@ abstract class ModelProvider {
       return Future.error(_notAllowed(name, bundledFirst: bundledFirst));
     }
     final pending = _inFlight[name];
-    if (pending != null) return pending;
-    final future = _fetchAndCache(entry, bundledFirst, onBytes);
+    if (pending != null) {
+      // The download that is running reports to this caller too.
+      _progress[name]?.add(onBytes);
+      return pending;
+    }
+    // On native platforms the download itself is shared in _loadFile, and
+    // its progress with it.
+    final shared = _files ? null : (_progress[name] = _SharedProgress());
+    shared?.add(onBytes);
+    final future = _fetchAndCache(
+      entry,
+      bundledFirst,
+      shared == null ? onBytes : shared.report,
+    );
     _inFlight[name] = future;
     // A block body on purpose: returning the removed future from the
     // callback would make whenComplete wait for itself forever.
     future.whenComplete(() {
       _inFlight.remove(name);
+      if (shared != null) _progress.remove(name);
     }).ignore();
     return future;
   }
@@ -550,12 +572,19 @@ abstract class ModelProvider {
       return Future.error(_notAllowed(name, bundledFirst: bundledFirst));
     }
     final pending = _inFlightFiles[name];
-    if (pending != null) return pending;
-    final future = _fetchToFile(entry, bundledFirst, onBytes);
+    if (pending != null) {
+      // The download that is running reports to this caller too.
+      _progress[name]?.add(onBytes);
+      return pending;
+    }
+    final shared = _progress[name] = _SharedProgress();
+    shared.add(onBytes);
+    final future = _fetchToFile(entry, bundledFirst, shared.report);
     _inFlightFiles[name] = future;
     // A block body on purpose, as in _loadDownloaded.
     future.whenComplete(() {
       _inFlightFiles.remove(name);
+      _progress.remove(name);
     }).ignore();
     return future;
   }
@@ -1049,5 +1078,31 @@ abstract class ModelProvider {
       }
     }
     return Set.unmodifiable(allowed);
+  }
+}
+
+/// The progress of one running download, passed on to every call that
+/// waits for that download: the one that started it and those that asked
+/// for the same file while it ran.
+class _SharedProgress {
+  final List<void Function(int received)> _callbacks = [];
+  int? _received;
+
+  /// Adds the callback of one call. A call that joins after bytes were
+  /// reported is told the count so far at once.
+  void add(void Function(int received)? onBytes) {
+    if (onBytes == null) return;
+    final received = _received;
+    if (received != null) onBytes(received);
+    _callbacks.add(onBytes);
+  }
+
+  /// Passes [received], the bytes held so far, to every callback.
+  void report(int received) {
+    _received = received;
+    // By index: a callback may start a call that adds another one.
+    for (var i = 0; i < _callbacks.length; i++) {
+      _callbacks[i](received);
+    }
   }
 }
