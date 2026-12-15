@@ -103,9 +103,17 @@ void main() {
       // Real Android delivery: VU buffer length is rows*stride minus
       // the trailing padding of the final row.
       const w = 4, h = 4, stride = 6;
-      final yBuf = Uint8List(stride * h);
-      final uvRows = h ~/ 2;
-      final uvBuf = Uint8List(stride * (uvRows - 1) + w); // short final row
+      const p = paddingByte;
+      final yBuf = Uint8List.fromList([
+        1, 2, 3, 4, p, p, //
+        5, 6, 7, 8, p, p, //
+        9, 10, 11, 12, p, p, //
+        13, 14, 15, 16, // short final row
+      ]);
+      final uvBuf = Uint8List.fromList([
+        100, 200, 101, 201, p, p, //
+        102, 202, 103, 203, // short final row
+      ]);
 
       final packed = packYuv420(
         width: w,
@@ -115,7 +123,14 @@ void main() {
       );
 
       expect(packed, isNotNull);
-      expect(packed!.bytes.length, w * h + w * uvRows);
+      expect(packed!.bytes, [
+        1, 2, 3, 4, //
+        5, 6, 7, 8, //
+        9, 10, 11, 12, //
+        13, 14, 15, 16, //
+        100, 200, 101, 201, //
+        102, 202, 103, 203, //
+      ]);
     });
 
     test('rejects non-positive dimensions', () {
@@ -310,6 +325,35 @@ void main() {
 
       expect(packed.bytes.sublist(w * h), vu);
     });
+
+    test('NV21 at an even size keeps a zero final U sample when the U plane '
+        'is too short for it', () {
+      // The V plane stops at its last V sample and the U plane does not
+      // reach the U that completes the pair. An even-size frame packs that
+      // byte as zero, as 4.4.0 did, even over a reused buffer.
+      const w = 4, h = 4;
+      final v = Uint8List.fromList([200, 100, 201, 101, 202, 102, 203]);
+      final reuse = Uint8List(w * h * 3 ~/ 2)
+        ..fillRange(0, w * h * 3 ~/ 2, 0xAB);
+      final packed = packYuv420(
+        width: w,
+        height: h,
+        y: (bytes: Uint8List(w * h), rowStride: w, pixelStride: 1),
+        // Six bytes: the final U sample would be the seventh.
+        u: (
+          bytes: Uint8List.fromList([100, 201, 101, 202, 102, 203]),
+          rowStride: w,
+          pixelStride: 2,
+        ),
+        v: (bytes: v, rowStride: w, pixelStride: 2),
+        into: reuse,
+      )!;
+
+      expect(packed.bytes.sublist(w * h), [
+        200, 100, 201, 101, //
+        202, 102, 203, 0, //
+      ]);
+    });
   });
 
   group('packYuv420 - every layout, size and row stride', () {
@@ -324,6 +368,8 @@ void main() {
       (1, 2),
       (5, 4),
       (4, 5),
+      (7, 1),
+      (1, 7),
     ];
 
     for (final layout in YuvLayout.values) {
@@ -337,45 +383,51 @@ void main() {
           '64-aligned rows + 64': (align64(w) + 64, align64(chromaRow) + 64),
         };
         for (final MapEntry(key: label, value: (ys, cs)) in strides.entries) {
-          test('${layout.name} ${w}x$h, $label', () {
-            final frame = YuvTestFrame(
-              layout: layout,
-              width: w,
-              height: h,
-              yRowStride: ys,
-              chromaRowStride: cs,
-              seed: w * 31 + h,
-            );
-            final packed = frame.pack()!;
+          // Chroma planes that run to the end of their last row (CoreVideo)
+          // and ones that stop at their last sample (Android), whatever the
+          // layout.
+          for (final end in ChromaEnd.values) {
+            test('${layout.name} ${w}x$h, $label, ${end.name}', () {
+              final frame = YuvTestFrame(
+                layout: layout,
+                width: w,
+                height: h,
+                yRowStride: ys,
+                chromaRowStride: cs,
+                chromaEnd: end,
+                seed: w * 31 + h,
+              );
+              final packed = frame.pack()!;
 
-            expect(packed.layout, layout);
-            expect(packed.width, frame.packedWidth);
-            expect(packed.height, frame.packedHeight);
-            expect(packed.visibleWidth, w);
-            expect(packed.visibleHeight, h);
-            expect(packed.bytes, frame.expectedPacked());
+              expect(packed.layout, layout);
+              expect(packed.width, frame.packedWidth);
+              expect(packed.height, frame.packedHeight);
+              expect(packed.visibleWidth, w);
+              expect(packed.visibleHeight, h);
+              expect(packed.bytes, frame.expectedPacked());
 
-            // What a YUV-to-BGR conversion of the packed buffer sees at each
-            // visible pixel must be that pixel's own Y, U and V.
-            for (int py = 0; py < h; py++) {
-              for (int px = 0; px < w; px++) {
-                final got = packedSampleAt(
-                  packed.bytes,
-                  layout,
-                  packed.width,
-                  packed.height,
-                  px,
-                  py,
-                );
-                if (got != frame.sampleAt(px, py)) {
-                  fail(
-                    'pixel ($px, $py): got $got, '
-                    'expected ${frame.sampleAt(px, py)}',
+              // What a YUV-to-BGR conversion of the packed buffer sees at
+              // each visible pixel must be that pixel's own Y, U and V.
+              for (int py = 0; py < h; py++) {
+                for (int px = 0; px < w; px++) {
+                  final got = packedSampleAt(
+                    packed.bytes,
+                    layout,
+                    packed.width,
+                    packed.height,
+                    px,
+                    py,
                   );
+                  if (got != frame.sampleAt(px, py)) {
+                    fail(
+                      'pixel ($px, $py): got $got, '
+                      'expected ${frame.sampleAt(px, py)}',
+                    );
+                  }
                 }
               }
-            }
-          });
+            });
+          }
         }
       }
     }

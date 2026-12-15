@@ -525,6 +525,40 @@ void main() {
       }
     });
 
+    test(
+      'Android 6 to 11 YUV_420_888 at an odd size (chroma rounded down)',
+      () {
+        // These releases expose an odd-size image with width ~/ 2 by
+        // height ~/ 2 chroma samples, each chroma plane ending at its last
+        // sample while its rows are as wide as the padded luma rows. The edge
+        // pixels must get the nearest real chroma, never the row padding.
+        // (Android 12 and newer refuse to expose such an image's planes.)
+        debugDefaultTargetPlatformOverride = TargetPlatform.android;
+        for (final (w, h) in [(641, 481), (641, 480), (640, 481), (5, 5)]) {
+          for (final (layout, conversion, chromaBpp) in [
+            (YuvLayout.nv21, CameraFrameConversion.yuv2bgrNv21, 2),
+            (YuvLayout.i420, CameraFrameConversion.yuv2bgrI420, 1),
+          ]) {
+            final frame = YuvTestFrame.android(
+              layout: layout,
+              width: w,
+              height: h,
+              yRowStride: align64(w),
+              chromaRowStride: align64(w) * chromaBpp ~/ 2,
+            );
+            expectDecoded(
+              prepareCameraFrameFromImage(
+                image(frame, raw: 35, bytesPerPixel: [1, chromaBpp, chromaBpp]),
+              ),
+              frame,
+              conversion,
+              '${layout.name} ${w}x$h',
+            );
+          }
+        }
+      },
+    );
+
     test('camera_desktop BGRA and RGBA single plane is unchanged', () {
       // The default on every desktop platform: one 4-channel plane, decoded
       // in place with no copy and no change of size.

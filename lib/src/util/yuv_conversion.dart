@@ -112,10 +112,38 @@ class PackedYuv {
 ///
 /// YUV420 shares one chroma sample between each 2x2 block of luma, so a
 /// frame with an odd [width] or [height] is packed at the next even size:
-/// its last luma column or row is repeated once, and its chroma planes
-/// already hold the `(n + 1) ~/ 2` samples per row and column that cover
-/// it. The result reports the frame's real size as [PackedYuv.visibleWidth]
-/// and [PackedYuv.visibleHeight]; crop the decoded image to it.
+/// its last luma column or row is repeated once. The result's
+/// [PackedYuv.width] and [PackedYuv.height] are that packed size, and
+/// [PackedYuv.visibleWidth] and [PackedYuv.visibleHeight] are [width] and
+/// [height]; crop the decoded image to them.
+///
+/// The chroma planes of an odd-size frame come in two sizes. CoreVideo (iOS
+/// and macOS) rounds the chroma size up: each plane holds `(n + 1) ~/ 2`
+/// samples per row and that many rows, which already cover the added column
+/// and row, and every row is `rowStride` bytes long. Such planes are copied
+/// as they are. Android 6 to 11 rounds it down: each plane holds `n ~/ 2`
+/// samples per row and that many rows, and ends at its last sample, while
+/// its row stride is usually wide enough for more. (Android 12 and newer
+/// refuse to expose the planes of an odd-size `YUV_420_888` image, so no
+/// such frame arrives.) For an odd-size frame, the chroma samples a plane
+/// really holds are therefore worked out from its data:
+///
+/// - a row that starts at or after the end of the plane's bytes is missing;
+/// - when the last row that is there ends before its last expected sample,
+///   every row holds only as many samples as that row;
+/// - a row holds no more samples than fit in its `rowStride`.
+///
+/// Missing columns repeat the last column that is there and missing rows
+/// repeat the last row that is there, so the edge pixels get their
+/// neighbour's colour instead of row padding, another row's sample or zero.
+/// A plane with no sample at all packs as zero chroma. One layout cannot be
+/// recognised: rounded-down chroma columns in rows padded to at least the
+/// rounded-up size, in a plane that runs to the end of its last row. The
+/// last column's chroma is then read from the row padding.
+///
+/// An even-size frame is packed as before 4.5.0: a chroma plane that is too
+/// short zero-fills the rest. The one difference is the last NV21 U sample
+/// described above.
 ///
 /// Typical usage with opencv_dart:
 /// ```dart
@@ -158,9 +186,10 @@ class PackedYuv {
 /// otherwise allocates and zero-fills ~1.4 MB per call. Its length must be
 /// exactly `w * h * 3 ~/ 2`, where `w` and `h` are [width] and [height]
 /// rounded up to even (throws [ArgumentError] otherwise).
-/// Every byte is written (truncated source planes zero-fill their tail),
-/// so a reused buffer needs no clearing and the output is byte-identical
-/// to the allocating form.
+/// Every byte is written (a truncated luma plane zero-fills its tail, and
+/// so does a truncated chroma plane of an even-size frame), so a reused
+/// buffer needs no clearing and the output is byte-identical to the
+/// allocating form.
 PackedYuv? packYuv420({
   required int width,
   required int height,
@@ -206,15 +235,40 @@ PackedYuv? packYuv420({
     out.setRange(last + packedWidth, ySize, out, last);
   }
 
+  // An even-size frame takes every chroma row and column from its planes.
+  // An odd-size one takes the rows and columns its planes really hold and
+  // repeats the last of them over the rest.
+  final bool odd = packedWidth != width || packedHeight != height;
+  final int uvCols = packedWidth ~/ 2;
+
   if (v == null) {
     // 2-plane NV12: planes[1] is the UV-interleaved chroma region.
+    final (int realRows, int realCols) = odd
+        ? _realChroma(
+            u,
+            sampleBytes: 2,
+            firstBytes: 2,
+            rows: uvRows,
+            cols: uvCols,
+          )
+        : (uvRows, uvCols);
     _copyPlaneRows(
       src: u.bytes,
       srcStride: u.rowStride,
-      rowBytes: packedWidth,
-      rows: uvRows,
+      rowBytes: 2 * realCols,
+      rows: realRows,
       dst: out,
       dstOffset: ySize,
+      dstStride: packedWidth,
+    );
+    _repeatChromaEdge(
+      out,
+      ySize,
+      sampleBytes: 2,
+      rows: uvRows,
+      cols: uvCols,
+      realRows: realRows,
+      realCols: realCols,
     );
     return PackedYuv(
       bytes: out,
@@ -229,21 +283,55 @@ PackedYuv? packYuv420({
   if (u.pixelStride == 2) {
     // Android semi-planar (NV21). plane[2] points to the V byte, which is
     // the first byte of the VU-interleaved region when the device uses NV21.
+    // A pair counts as there when its V byte is: see the last U below.
+    final (int realRows, int realCols) = odd
+        ? _realChroma(
+            v,
+            sampleBytes: 2,
+            firstBytes: 1,
+            rows: uvRows,
+            cols: uvCols,
+          )
+        : (uvRows, uvCols);
     _copyPlaneRows(
       src: v.bytes,
       srcStride: v.rowStride,
-      rowBytes: packedWidth,
-      rows: uvRows,
+      rowBytes: 2 * realCols,
+      rows: realRows,
       dst: out,
       dstOffset: ySize,
+      dstStride: packedWidth,
     );
     // The V plane ends at its last V sample, one byte before the U sample
     // that completes the final VU pair. Read that U from the U plane.
-    final int lastU = (uvRows - 1) * u.rowStride + packedWidth - 2;
-    final int lastUInV = (uvRows - 1) * v.rowStride + packedWidth - 1;
-    if (lastUInV >= v.bytes.length && lastU < u.bytes.length) {
-      out[ySize + uvSize - 1] = u.bytes[lastU];
+    if (realRows > 0) {
+      final int lastU = (realRows - 1) * u.rowStride + 2 * realCols - 2;
+      final int lastUInV = (realRows - 1) * v.rowStride + 2 * realCols - 1;
+      if (lastUInV >= v.bytes.length) {
+        final int at = ySize + (realRows - 1) * packedWidth + 2 * realCols - 1;
+        if (lastU >= 0 && lastU < u.bytes.length) {
+          out[at] = u.bytes[lastU];
+        } else if (odd) {
+          // The U plane does not hold it either. An even-size frame keeps
+          // the zero it had before 4.5.0; an odd-size one repeats the U of
+          // the pair to the left, or of the pair above.
+          if (realCols > 1) {
+            out[at] = out[at - 2];
+          } else if (realRows > 1) {
+            out[at] = out[at - packedWidth];
+          }
+        }
+      }
     }
+    _repeatChromaEdge(
+      out,
+      ySize,
+      sampleBytes: 2,
+      rows: uvRows,
+      cols: uvCols,
+      realRows: realRows,
+      realCols: realCols,
+    );
     return PackedYuv(
       bytes: out,
       layout: YuvLayout.nv21,
@@ -255,24 +343,37 @@ PackedYuv? packYuv420({
   }
 
   // Planar I420.
-  final int uvWidth = packedWidth ~/ 2;
-  final int uvHeight = uvRows;
-  _copyPlaneRows(
-    src: u.bytes,
-    srcStride: u.rowStride,
-    rowBytes: uvWidth,
-    rows: uvHeight,
-    dst: out,
-    dstOffset: ySize,
-  );
-  _copyPlaneRows(
-    src: v.bytes,
-    srcStride: v.rowStride,
-    rowBytes: uvWidth,
-    rows: uvHeight,
-    dst: out,
-    dstOffset: ySize + uvWidth * uvHeight,
-  );
+  int chromaOffset = ySize;
+  for (final YuvPlane plane in [u, v]) {
+    final (int realRows, int realCols) = odd
+        ? _realChroma(
+            plane,
+            sampleBytes: 1,
+            firstBytes: 1,
+            rows: uvRows,
+            cols: uvCols,
+          )
+        : (uvRows, uvCols);
+    _copyPlaneRows(
+      src: plane.bytes,
+      srcStride: plane.rowStride,
+      rowBytes: realCols,
+      rows: realRows,
+      dst: out,
+      dstOffset: chromaOffset,
+      dstStride: uvCols,
+    );
+    _repeatChromaEdge(
+      out,
+      chromaOffset,
+      sampleBytes: 1,
+      rows: uvRows,
+      cols: uvCols,
+      realRows: realRows,
+      realCols: realCols,
+    );
+    chromaOffset += uvCols * uvRows;
+  }
   return PackedYuv(
     bytes: out,
     layout: YuvLayout.i420,
@@ -281,6 +382,69 @@ PackedYuv? packYuv420({
     visibleWidth: width,
     visibleHeight: height,
   );
+}
+
+/// How many of the [rows] x [cols] chroma samples of an odd-size frame
+/// [plane] really holds, as (rows, columns), or (0, 0) when it holds none.
+///
+/// A sample takes [sampleBytes] bytes and counts as there when its first
+/// [firstBytes] bytes are inside the plane. A row holds at most the samples
+/// that fit in the row stride, a row that starts past the end of the plane
+/// is missing, and when the last row that is there is shorter than the
+/// others, no row holds more samples than it does: the plane then ends at
+/// its last sample, which tells how many each row has.
+(int, int) _realChroma(
+  YuvPlane plane, {
+  required int sampleBytes,
+  required int firstBytes,
+  required int rows,
+  required int cols,
+}) {
+  final int stride = plane.rowStride;
+  final int length = plane.bytes.length;
+  if (stride <= 0 || length < firstBytes) return (0, 0);
+  int realRows = (length - firstBytes) ~/ stride + 1;
+  if (realRows > rows) realRows = rows;
+  int realCols = stride ~/ sampleBytes;
+  if (realCols > cols) realCols = cols;
+  final int lastRowBytes = length - (realRows - 1) * stride;
+  final int inLastRow = (lastRowBytes - firstBytes) ~/ sampleBytes + 1;
+  if (inLastRow < realCols) realCols = inLastRow;
+  return realCols == 0 ? (0, 0) : (realRows, realCols);
+}
+
+/// Fills the chroma samples of a [rows] x [cols] region at [offset] in [dst]
+/// that lie outside its first [realRows] rows and [realCols] columns: each
+/// row repeats its last real sample, then the rows below repeat the last
+/// real row. A region with no real sample is zero-filled. Does nothing when
+/// every sample is real.
+void _repeatChromaEdge(
+  Uint8List dst,
+  int offset, {
+  required int sampleBytes,
+  required int rows,
+  required int cols,
+  required int realRows,
+  required int realCols,
+}) {
+  final int rowBytes = cols * sampleBytes;
+  if (realRows == 0) {
+    dst.fillRange(offset, offset + rows * rowBytes, 0);
+    return;
+  }
+  if (realCols < cols) {
+    for (int r = 0; r < realRows; r++) {
+      final int row = offset + r * rowBytes;
+      for (int i = row + realCols * sampleBytes; i < row + rowBytes; i++) {
+        dst[i] = dst[i - sampleBytes];
+      }
+    }
+  }
+  final int last = offset + (realRows - 1) * rowBytes;
+  for (int r = realRows; r < rows; r++) {
+    final int row = offset + r * rowBytes;
+    dst.setRange(row, row + rowBytes, dst, last);
+  }
 }
 
 void _copyPlaneRows({
