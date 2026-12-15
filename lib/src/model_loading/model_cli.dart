@@ -13,7 +13,9 @@ import 'model_manifest.dart';
 import 'model_sha256.dart';
 import 'model_usage_scanner.dart';
 
-/// Exit code: every requested file is in place.
+/// Exit code: every requested file is in place. Also when pubspec.yaml
+/// could not be changed (a warning then shows the lines to add): the files
+/// were downloaded, which is what the command is for.
 const int cliExitOk = 0;
 
 /// Exit code: a file failed, or `--auto` found no use of the package.
@@ -301,7 +303,9 @@ void _noteUnused(
 }
 
 /// Adds `- <assetDir>/` under `flutter: assets:` in the app's pubspec.yaml
-/// unless the folder is already listed.
+/// unless the folder is already listed. A pubspec.yaml that
+/// [addPubspecAsset] cannot edit is left as it is, with a warning that
+/// shows the lines to add.
 void _ensurePubspecAsset(
   String cwd,
   String assetDir,
@@ -320,7 +324,19 @@ void _ensurePubspecAsset(
     return;
   }
   final original = file.readAsStringSync();
-  final edited = addPubspecAsset(original, entry);
+  final String? edited;
+  try {
+    edited = addPubspecAsset(original, entry);
+  } on FormatException catch (e) {
+    err
+      ..writeln('Warning: pubspec.yaml was not changed: ${e.message}')
+      ..writeln('Add the folder to the assets of its flutter: section:')
+      ..writeln()
+      ..writeln('flutter:')
+      ..writeln('  assets:')
+      ..writeln('    - $entry');
+    return;
+  }
   if (edited == null) {
     out.writeln('pubspec.yaml already lists $entry');
     return;
@@ -338,6 +354,16 @@ void _ensurePubspecAsset(
 
 /// [pubspec] with `- <entry>` added under `flutter:` `assets:`, or null when
 /// the entry is already there. Keeps every other line as it is.
+///
+/// Only the block style is edited: a top-level `flutter:` alone on its line
+/// (or none, which adds the section at the end) and under it `assets:`
+/// alone on its line (or none) with one `- item` per line. Throws a
+/// [FormatException] that names the line when the pubspec writes either key
+/// another way (`flutter: {}`, `assets: [a.png, b/]`, `assets: []`, a quoted
+/// or repeated key, a list in brackets on the next line): lines added there
+/// would give a second key or change what the file means, so nothing is
+/// changed. A one-line `assets: [...]` that already lists the entry returns
+/// null like any other.
 String? addPubspecAsset(String pubspec, String entry) {
   final newline = pubspec.contains('\r\n') ? '\r\n' : '\n';
   final lines = pubspec.split(RegExp(r'\r?\n'));
@@ -349,10 +375,22 @@ String? addPubspecAsset(String pubspec, String entry) {
     return t.isEmpty || t.startsWith('#');
   }
 
-  final flutterIndex = lines.indexWhere(
-    (l) => RegExp(r'^flutter:\s*(#.*)?$').hasMatch(l),
+  Never unsupported(int index, String why) => throw FormatException(
+    'line ${index + 1} (`${lines[index].trim()}`) $why, which this command '
+    'does not edit.',
   );
-  if (flutterIndex < 0) {
+  String unquoted(String value) => value
+      .trim()
+      .replaceAll(RegExp('^["\']|["\']\$'), '')
+      .replaceFirst(RegExp(r'/+$'), '');
+  // A key at the start of a line, plain or quoted.
+  RegExp key(String name) => RegExp('^\\s*(["\']?)$name\\1\\s*:');
+
+  final flutterKeys = [
+    for (var i = 0; i < lines.length; i++)
+      if (indentOf(lines[i]) == 0 && key('flutter').hasMatch(lines[i])) i,
+  ];
+  if (flutterKeys.isEmpty) {
     final body = [...lines];
     while (body.isNotEmpty && body.last.trim().isEmpty) {
       body.removeLast();
@@ -366,6 +404,13 @@ String? addPubspecAsset(String pubspec, String entry) {
       '',
     ].join(newline);
   }
+  final flutterIndex = flutterKeys.first;
+  if (flutterKeys.length > 1) {
+    unsupported(flutterKeys[1], 'is a second flutter: key');
+  }
+  if (!RegExp(r'^flutter:\s*(#.*)?$').hasMatch(lines[flutterIndex])) {
+    unsupported(flutterIndex, 'does not have flutter: alone on the line');
+  }
   // The flutter: block runs until the next top-level key.
   var blockEnd = lines.length;
   for (var i = flutterIndex + 1; i < lines.length; i++) {
@@ -377,20 +422,36 @@ String? addPubspecAsset(String pubspec, String entry) {
   var childIndent = 2;
   for (var i = flutterIndex + 1; i < blockEnd; i++) {
     if (!blankOrComment(lines[i])) {
+      if (RegExp(r'^\s*[\[{&*!|>-]').hasMatch(lines[i])) {
+        unsupported(i, 'is not a `key:` line under flutter:');
+      }
       childIndent = indentOf(lines[i]);
       break;
     }
   }
-  final assetsIndex = lines.indexWhere(
-    (l) =>
-        indentOf(l) == childIndent &&
-        RegExp(r'^\s*assets:\s*(#.*)?$').hasMatch(l),
-    flutterIndex + 1,
-  );
-  if (assetsIndex < 0 || assetsIndex >= blockEnd) {
+  final assetsKeys = [
+    for (var i = flutterIndex + 1; i < blockEnd; i++)
+      if (indentOf(lines[i]) == childIndent && key('assets').hasMatch(lines[i]))
+        i,
+  ];
+  if (assetsKeys.isEmpty) {
     final pad = ' ' * childIndent;
     final insert = ['${pad}assets:', '$pad  - $entry'];
     return ([...lines]..insertAll(flutterIndex + 1, insert)).join(newline);
+  }
+  final assetsIndex = assetsKeys.first;
+  if (assetsKeys.length > 1) {
+    unsupported(assetsKeys[1], 'is a second assets: key');
+  }
+  if (!RegExp(r'^\s*assets:\s*(#.*)?$').hasMatch(lines[assetsIndex])) {
+    final flow = RegExp(
+      r'^\s*assets:\s*\[(.*)\]\s*(#.*)?$',
+    ).firstMatch(lines[assetsIndex]);
+    if (flow != null &&
+        flow.group(1)!.split(',').map(unquoted).contains(wanted)) {
+      return null;
+    }
+    unsupported(assetsIndex, 'does not have assets: alone on the line');
   }
   var lastItem = assetsIndex;
   int? itemIndent;
@@ -401,19 +462,23 @@ String? addPubspecAsset(String pubspec, String entry) {
     if (indent <= childIndent && !line.trimLeft().startsWith('-')) break;
     if (line.trimLeft().startsWith('-')) {
       itemIndent ??= indent;
-      final value = line
-          .trimLeft()
-          .substring(1)
-          .split(' #')
-          .first
-          .trim()
-          .replaceAll(RegExp('^["\']|["\']\$'), '')
-          .replaceFirst(RegExp(r'/+$'), '');
+      final value = unquoted(
+        line
+            .trimLeft()
+            .substring(1)
+            .split(' #')
+            .first
+            .trim()
+            .replaceFirst(RegExp(r'^path:\s*'), ''),
+      );
       // Flutter folder entries are not recursive, so only the folder
       // itself counts.
       if (value == wanted) return null;
       lastItem = i;
-    } else if (indent > (itemIndent ?? childIndent)) {
+    } else if (itemIndent == null) {
+      // The value of assets: is not a list of `- item` lines.
+      unsupported(i, 'is not a `- item` line under assets:');
+    } else if (indent > itemIndent) {
       // A continuation of the previous item (flavors:, path: ...).
       lastItem = i;
     } else {

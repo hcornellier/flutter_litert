@@ -516,6 +516,169 @@ void main() {
   group('addPubspecAsset', () {
     const entry = 'assets/pkg_a/models/';
 
+    /// What [addPubspecAsset] refuses to edit is also left alone by the
+    /// command, which says what to add and still succeeds.
+    Future<void> expectUntouched(String yaml, String line) async {
+      expect(
+        () => addPubspecAsset(yaml, entry),
+        throwsA(
+          isA<FormatException>().having(
+            (e) => e.message,
+            'message',
+            contains('(`$line`)'),
+          ),
+        ),
+      );
+      out.clear();
+      err.clear();
+      pubspec().writeAsStringSync(yaml);
+      expect(await run(['--models', 'a.tflite']), cliExitOk);
+      expect(pubspec().readAsStringSync(), yaml);
+      expect(
+        err.toString(),
+        allOf(
+          contains('Warning: pubspec.yaml was not changed: line '),
+          contains('(`$line`)'),
+          contains('\nflutter:\n  assets:\n    - assets/pkg_a/models/\n'),
+        ),
+      );
+      expect(out.toString(), isNot(contains('Added')));
+    }
+
+    test('a flow list is not edited', () async {
+      await expectUntouched(
+        'name: app\nflutter:\n  assets: [assets/logo.png]\n',
+        'assets: [assets/logo.png]',
+      );
+      await expectUntouched(
+        'name: app\r\nflutter:\r\n  uses-material-design: true\r\n'
+            '  assets: [ a.png, "b/" ] # images\r\n',
+        'assets: [ a.png, "b/" ] # images',
+      );
+      await expectUntouched('flutter:\n  assets: []\n', 'assets: []');
+      await expectUntouched(
+        'flutter:\n  assets:\n    [a.png,\n     b.png]\n',
+        '[a.png,',
+      );
+    });
+
+    test('a flow list that already has the entry needs no change', () {
+      for (final list in [
+        '[assets/pkg_a/models/]',
+        '[a.png, assets/pkg_a/models]',
+        '[ "assets/pkg_a/models/" , b/ ] # models',
+        "['assets/pkg_a/models/']",
+      ]) {
+        expect(
+          addPubspecAsset('flutter:\n  assets: $list\n', entry),
+          isNull,
+          reason: list,
+        );
+      }
+    });
+
+    test('an empty flow map and other one-line values of flutter: are not '
+        'edited', () async {
+      await expectUntouched('name: app\nflutter: {}\n', 'flutter: {}');
+      await expectUntouched(
+        'name: app\nflutter: {assets: [a.png]}\ndev: x\n',
+        'flutter: {assets: [a.png]}',
+      );
+      await expectUntouched('flutter: null\n', 'flutter: null');
+      await expectUntouched('flutter:\n  {}\n', '{}');
+    });
+
+    test('quoted and repeated keys are not edited', () async {
+      await expectUntouched('"flutter":\n  assets:\n    - a/\n', '"flutter":');
+      await expectUntouched(
+        'flutter:\n  \'assets\':\n    - a/\n',
+        '\'assets\':',
+      );
+      await expectUntouched(
+        'flutter:\n  assets:\n    - a/\nname: app\nflutter:\n  fonts: []\n',
+        'flutter:',
+      );
+      await expectUntouched(
+        'flutter:\n  assets:\n    - a/\n  assets:\n    - b/\n',
+        'assets:',
+      );
+    });
+
+    test('flutter: with nothing under it gets the section', () {
+      expect(
+        addPubspecAsset('name: app\nflutter:\n', entry),
+        'name: app\nflutter:\n  assets:\n    - assets/pkg_a/models/\n',
+      );
+      expect(
+        addPubspecAsset('flutter: # the app\nname: app\n', entry),
+        'flutter: # the app\n  assets:\n    - assets/pkg_a/models/\n'
+        'name: app\n',
+      );
+    });
+
+    test('assets: with nothing under it gets the entry', () {
+      expect(
+        addPubspecAsset(
+          'flutter:\n  assets:\n  uses-material-design: true\n',
+          entry,
+        ),
+        'flutter:\n  assets:\n    - assets/pkg_a/models/\n'
+        '  uses-material-design: true\n',
+      );
+    });
+
+    test('comments are kept, and are not taken for keys or entries', () {
+      expect(
+        addPubspecAsset(
+          'name: app\n'
+          '# flutter: {}\n'
+          'flutter: # the app\n'
+          '  # assets: [none]\n'
+          '  uses-material-design: true # icons\n'
+          '\n'
+          '  assets: # bundled\n'
+          '    # - assets/pkg_a/models/\n'
+          '    - a.png # the logo\n'
+          '\n'
+          '    # more to come\n'
+          'dev_dependencies: {}\n',
+          entry,
+        ),
+        'name: app\n'
+        '# flutter: {}\n'
+        'flutter: # the app\n'
+        '  # assets: [none]\n'
+        '  uses-material-design: true # icons\n'
+        '\n'
+        '  assets: # bundled\n'
+        '    # - assets/pkg_a/models/\n'
+        '    - a.png # the logo\n'
+        '    - assets/pkg_a/models/\n'
+        '\n'
+        '    # more to come\n'
+        'dev_dependencies: {}\n',
+      );
+    });
+
+    test('a list whose items are not indented under assets:', () {
+      expect(
+        addPubspecAsset('flutter:\n  assets:\n  - a.png\n  fonts: []\n', entry),
+        'flutter:\n  assets:\n  - a.png\n  - assets/pkg_a/models/\n'
+        '  fonts: []\n',
+      );
+    });
+
+    test('an entry written as a path: item is already listed', () {
+      expect(
+        addPubspecAsset(
+          'flutter:\n  assets:\n    - path: assets/pkg_a/models/\n'
+          '      flavors: [a]\n',
+          entry,
+        ),
+        isNull,
+      );
+    });
+
     test('creates flutter: and assets: when missing', () {
       expect(
         addPubspecAsset('name: app\n', entry),
