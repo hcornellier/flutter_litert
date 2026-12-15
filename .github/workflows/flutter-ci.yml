@@ -369,7 +369,9 @@ jobs:
       # The camera-frame family is pure Dart (no native library, no dart:io),
       # so unlike the rest of test/ it can run on Windows. These cover the
       # seam detector packages hand frames through, which is worth checking on
-      # every desktop platform rather than just macOS and Linux.
+      # every desktop platform rather than just macOS and Linux. The other
+      # test/util files listed after them are pure Dart as well, and so are
+      # the model loading tests.
       - name: Run camera-frame utility tests
         run: >
           flutter test
@@ -378,6 +380,15 @@ jobs:
           test/util/camera_frame_rpc_test.dart
           test/util/yuv_conversion_test.dart
           test/util/cover_fit_transform_test.dart
+          test/util/async_lock_test.dart
+          test/util/byte_conversion_utils_test.dart
+          test/util/compiled_io_utils_test.dart
+          test/util/decode_failure_test.dart
+          test/util/frame_throttle_test.dart
+          test/util/image_tensor_utils_test.dart
+          test/util/model_output_utils_test.dart
+          test/util/one_euro_filter_test.dart
+          test/util/typed_data_fast_path_test.dart
           test/model_loading/model_core_additions_test.dart
           test/model_loading/model_errors_test.dart
           test/model_loading/model_loading_purity_test.dart
@@ -524,6 +535,11 @@ jobs:
       # camera_frame_rpc_test is deliberately excluded: TransferableTypedData
       # is native-only, so transferableBytes passes bytes through unchanged on
       # web and the round-trip assertions do not apply.
+      # The other test/util files listed after them are pure Dart too. Left
+      # out: byte_conversion_utils_test and typed_data_fast_path_test, whose
+      # 64-bit integer cases fail in JavaScript, tensor_type_test, which
+      # imports the dart:ffi bindings, and tensor_views_test, which runs the
+      # native interpreter.
       - name: Run web unit tests in headless Chrome
         run: >-
           flutter test --platform chrome
@@ -537,6 +553,13 @@ jobs:
           test/util/camera_frame_test.dart
           test/util/yuv_conversion_test.dart
           test/util/cover_fit_transform_test.dart
+          test/util/async_lock_test.dart
+          test/util/compiled_io_utils_test.dart
+          test/util/decode_failure_test.dart
+          test/util/frame_throttle_test.dart
+          test/util/image_tensor_utils_test.dart
+          test/util/model_output_utils_test.dart
+          test/util/one_euro_filter_test.dart
           test/model_loading/model_core_additions_test.dart
           test/model_loading/model_errors_test.dart
           test/model_loading/model_usage_scanner_test.dart
