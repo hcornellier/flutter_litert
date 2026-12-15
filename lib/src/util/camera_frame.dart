@@ -19,15 +19,16 @@ enum CameraFrameConversion {
   /// Windows).
   rgba2bgr,
 
-  /// YUV420 semi-planar NV12 to BGR (iOS camera plugin default, and
-  /// camera_desktop 2.1+ on macOS when `ImageFormatGroup.yuv420` is
-  /// requested).
+  /// YUV420 semi-planar NV12 to BGR (iOS, and macOS with camera_desktop
+  /// 2.1+, when `ImageFormatGroup.yuv420` is requested).
   yuv2bgrNv12,
 
-  /// YUV420 semi-planar NV21 to BGR (common Android layout).
+  /// YUV420 semi-planar NV21 to BGR (common Android layout with
+  /// `ImageFormatGroup.yuv420`).
   yuv2bgrNv21,
 
-  /// YUV420 planar I420 to BGR (some Android devices).
+  /// YUV420 planar I420 to BGR (some Android devices with
+  /// `ImageFormatGroup.yuv420`).
   yuv2bgrI420,
 }
 
@@ -346,11 +347,16 @@ bool _defaultIsBgra(dynamic cameraImage) {
 /// Auto-detects the layout based on plane count and pixel stride:
 /// - **1 plane, `pixelStride >= 4`** -> packed BGRA (or RGBA if [isBgra] is
 ///   false). The `planes` buffer is referenced directly; no copy.
-/// - **2 planes** -> NV12 (iOS, and macOS with camera_desktop 2.1+ when
+/// - **2 planes** -> NV12 (iOS, and macOS with camera_desktop 2.1+, when
 ///   `ImageFormatGroup.yuv420` is requested). Repacked tightly via
 ///   `packYuv420`.
-/// - **3 planes** -> NV21 or I420 (auto-detected from U pixel stride). Repacked
-///   tightly via `packYuv420`.
+/// - **3 planes** -> NV21 or I420 (auto-detected from U pixel stride; Android
+///   with `ImageFormatGroup.yuv420`). Repacked tightly via `packYuv420`.
+///
+/// On Android only `ImageFormatGroup.yuv420` is supported. With
+/// `ImageFormatGroup.nv21` the camera plugins deliver a single plane with
+/// `bytesPerPixel` 1 holding the whole NV21 buffer, which returns null like
+/// any other single plane with a `pixelStride` below 4.
 ///
 /// A YUV frame with an odd width or height is padded to even by `packYuv420`:
 /// the returned frame's [CameraFrame.width], [CameraFrame.height] and
@@ -358,8 +364,8 @@ bool _defaultIsBgra(dynamic cameraImage) {
 /// or [height] passed in, and its [CameraFrame.visibleWidth] and
 /// [CameraFrame.visibleHeight] are the [width] and [height] passed in.
 ///
-/// Returns null for unsupported shapes (empty planes, missing U plane for
-/// YUV, non-positive width/height for YUV420).
+/// Returns null for unsupported shapes (empty planes, a single plane with
+/// `pixelStride` below 4, non-positive width/height for YUV420).
 ///
 /// [isBgra] selects BGRA (default; camera_desktop 2.x on every desktop
 /// platform) vs. RGBA (camera_desktop 1.x on Linux and Windows) for the desktop

@@ -596,6 +596,86 @@ void main() {
     });
   });
 
+  group('prepareCameraFrameFromImage - single-plane frames that are not '
+      'decoded', () {
+    // What happens today, unchanged since 4.4.0, for two shapes the camera
+    // plugins deliver. Pinned so a change is a decision, not an accident.
+    tearDown(() => debugDefaultTargetPlatformOverride = null);
+
+    test('Android ImageFormatGroup.nv21: one plane, bytesPerPixel 1', () {
+      // camera_android and camera_android_camerax repack the image into a
+      // single plane holding the whole NV21 buffer.
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      const w = 640, h = 480;
+      final image = _FakeFormattedCameraImage(
+        width: w,
+        height: h,
+        planes: [
+          _FakePlane(
+            Uint8List(w * h * 3 ~/ 2),
+            bytesPerRow: w,
+            bytesPerPixel: 1,
+          ),
+        ],
+        format: const _FakeImageFormat(17),
+      );
+
+      expect(prepareCameraFrameFromImage(image), isNull);
+      expect(
+        prepareCameraFrame(
+          width: w,
+          height: h,
+          planes: [
+            (bytes: image.planes[0].bytes, rowStride: w, pixelStride: 1),
+          ],
+        ),
+        isNull,
+      );
+    });
+
+    test('iOS BGRA: one plane with a null bytesPerPixel', () {
+      // camera_avfoundation reports no bytesPerPixel. A BGRA frame (what
+      // ImageFormatGroup.bgra8888 and the plugin's default give, format.raw
+      // 1111970369) then arrives as one plane with pixel stride 1, which is
+      // not taken for a 4-channel plane.
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      for (final (w, h, rowBytes) in [
+        (640, 480, 640 * 4),
+        (641, 481, align64(641 * 4)),
+      ]) {
+        final image = _FakeFormattedCameraImage(
+          width: w,
+          height: h,
+          planes: [
+            _FakePlane(
+              Uint8List(rowBytes * h),
+              bytesPerRow: rowBytes,
+              bytesPerPixel: null,
+            ),
+          ],
+          format: const _FakeImageFormat(1111970369),
+        );
+
+        expect(prepareCameraFrameFromImage(image), isNull, reason: '${w}x$h');
+        expect(
+          prepareCameraFrameFromImage(image, isBgra: true),
+          isNull,
+          reason: '${w}x$h, isBgra: true',
+        );
+        // Passing the planes with the real pixel stride decodes the frame.
+        final frame = prepareCameraFrame(
+          width: w,
+          height: h,
+          planes: [
+            (bytes: image.planes[0].bytes, rowStride: rowBytes, pixelStride: 4),
+          ],
+        )!;
+        expect(frame.conversion, CameraFrameConversion.bgra2bgr);
+        expect(frame.strideCols, rowBytes ~/ 4);
+      }
+    });
+  });
+
   group('rotationForFrame - iOS', () {
     setUp(() => debugDefaultTargetPlatformOverride = TargetPlatform.iOS);
     tearDown(() => debugDefaultTargetPlatformOverride = null);

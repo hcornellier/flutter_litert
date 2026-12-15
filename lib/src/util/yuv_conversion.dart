@@ -27,7 +27,8 @@ typedef CameraPlane = ({Uint8List bytes, int rowStride, int pixelStride});
 /// whatever their image library expects. For opencv_dart, map the layout to
 /// the matching `COLOR_YUV2BGR_*` / `COLOR_YUV2RGB_*` conversion code.
 enum YuvLayout {
-  /// Y plane followed by interleaved U,V,U,V,... (iOS camera default).
+  /// Y plane followed by interleaved U,V,U,V,... (iOS, and macOS with
+  /// camera_desktop 2.1+, when `ImageFormatGroup.yuv420` is requested).
   nv12,
 
   /// Y plane followed by interleaved V,U,V,U,... (most Android devices).
@@ -112,13 +113,19 @@ class PackedYuv {
 /// Auto-detects the source layout based on the plane count and the U plane's
 /// `YuvPlane.pixelStride`:
 ///
-/// - **2 planes: NV12.** iOS `AVFoundation` default, and macOS with
-///   camera_desktop 2.1+ when `ImageFormatGroup.yuv420` is requested.
-/// - **3 planes, U pixelStride 2: NV21.** Most Android devices (semi-planar);
-///   the V plane's buffer is used as the VU-interleaved region start. Its
-///   last U sample, which that buffer stops one byte short of, is read from
-///   the U plane.
-/// - **3 planes, U pixelStride 1: I420.** Planar Android.
+/// - **2 planes: NV12.** iOS, and macOS with camera_desktop 2.1+, when
+///   `ImageFormatGroup.yuv420` is requested.
+/// - **3 planes, U pixelStride 2: NV21.** Most Android devices (semi-planar)
+///   with `ImageFormatGroup.yuv420`; the V plane's buffer is used as the
+///   VU-interleaved region start. Its last U sample, which that buffer stops
+///   one byte short of, is read from the U plane.
+/// - **3 planes, U pixelStride 1: I420.** Planar Android with
+///   `ImageFormatGroup.yuv420`.
+///
+/// On Android only `ImageFormatGroup.yuv420` gives planes this function
+/// takes. `ImageFormatGroup.nv21` is delivered by the camera plugins as a
+/// single plane holding the whole NV21 buffer, which is not one of the
+/// shapes above.
 ///
 /// Row-stride padding is stripped so the returned buffer is tightly packed.
 ///
