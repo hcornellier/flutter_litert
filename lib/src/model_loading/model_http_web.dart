@@ -15,7 +15,9 @@ ModelFetcher createPlatformFetcher(Duration timeout, Duration headerTimeout) =>
 /// ends the request when the response headers have not come [headerTimeout]
 /// after it started (the browser does not say when it has connected, so
 /// connecting is part of that wait), when the body is silent for longer
-/// than [timeout], or when the body subscription is cancelled.
+/// than [timeout] while its reader waits for data (time during which the
+/// reader has the body paused does not count), or when the body
+/// subscription is cancelled.
 /// The browser follows redirects. [getFrom] sends a `Range` header; the
 /// browser allows it on a cross-origin request without a preflight (it is a
 /// CORS-safelisted header for a single `bytes=<start>-` range).
@@ -68,13 +70,21 @@ class _WebFetcher extends ModelFetcher implements ModelRangeFetcher {
 
     late final StreamController<List<int>> controller;
     var cancelled = false;
+    // Whether the pump waits for the network (a read is pending).
+    var reading = false;
     Completer<void>? resumed;
 
     Future<void> pump(web.ReadableStreamDefaultReader reader) async {
       try {
         while (true) {
-          arm();
+          // The clock measures the silence of the network only: it runs
+          // while a read is pending and the reader of the body wants data,
+          // not while that reader has the body paused.
+          reading = true;
+          if (!controller.isPaused) arm();
           final result = await reader.read().toDart;
+          reading = false;
+          timer?.cancel();
           if (cancelled) return;
           if (result.done) break;
           final value = result.value;
@@ -109,7 +119,9 @@ class _WebFetcher extends ModelFetcher implements ModelRangeFetcher {
         }
         pump(web.ReadableStreamDefaultReader(body));
       },
+      onPause: () => timer?.cancel(),
       onResume: () {
+        if (reading && !cancelled) arm();
         final waiting = resumed;
         resumed = null;
         if (waiting != null && !waiting.isCompleted) waiting.complete();
