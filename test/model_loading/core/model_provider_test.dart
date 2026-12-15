@@ -531,6 +531,36 @@ void main() {
       expect(requests, hasLength(2));
     });
 
+    test('a cut, then no connection any more: offline', () async {
+      final models = download(
+        fetcher: FakeFetcher((r) async {
+          requests.add(r);
+          if (requests.length > 1) {
+            throw FakeNetworkException('Connection refused', r);
+          }
+          return ModelFetchResponse(
+            statusCode: 200,
+            body: Stream.fromFutures([
+              Future.value(testFiles['gh_only.tflite']!.sublist(0, 10)),
+              Future.error(const FakeNetworkException('reset', null)),
+            ]),
+          );
+        }),
+      );
+      // The device went offline during the download: the advice is to
+      // check the connection, not to blame a proxy that cuts downloads.
+      await expectLater(
+        models.load('gh_only.tflite'),
+        failsWith(
+          ModelErrorReason.offline,
+          message:
+              'gh_only.tflite: GitHub HTTP error; GitHub 2x offline.\n'
+              'Check that the ${kIsWeb ? 'browser' : 'device'} is online',
+        ),
+      );
+      expect(requests, hasLength(3));
+    });
+
     test('progress follows the chunks of the body', () async {
       final models = download(
         fetcher: FakeFetcher((r) async {

@@ -15,6 +15,8 @@ enum ModelErrorReason {
 
   /// No host could be reached: no connection, a blocked request (a missing
   /// permission or entitlement, a sandbox, CORS on the web) or a reset.
+  /// Also a download that began, lost its connection and could not reach
+  /// any host again.
   offline,
 
   /// A host accepted the connection but sent nothing for too long.
@@ -24,7 +26,8 @@ enum ModelErrorReason {
   /// configured host carries the file.
   notFound,
 
-  /// A host answered with another HTTP error status.
+  /// A host answered with another HTTP error status, or kept cutting the
+  /// connection before the end of the file.
   httpError,
 
   /// A host sent bytes whose SHA-256 differs from the expected one.
@@ -111,6 +114,11 @@ class ModelException implements Exception {
 }
 
 /// The overall reason of a failed download, from its attempts.
+///
+/// A download decides one case before this, from what it knows about each
+/// attempt: connection cuts followed only by attempts that reached no host
+/// are [ModelErrorReason.offline]. Here a cut is the
+/// [ModelErrorReason.httpError] of its attempt.
 ModelErrorReason overallReason(List<ModelAttempt> attempts) {
   final network = attempts.where(
     (a) =>

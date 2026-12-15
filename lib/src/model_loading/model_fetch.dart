@@ -24,8 +24,33 @@ class ModelFetchFailure implements Exception {
   /// Every attempt, in order (never empty).
   final List<ModelAttempt> attempts;
 
-  /// The overall reason.
-  ModelErrorReason get reason => overallReason(attempts);
+  /// The overall reason: [overallReason] of the [attempts], except that a
+  /// download that lost its connection on the way is
+  /// [ModelErrorReason.offline]. That is the case when every attempt is a
+  /// connection cut ([isConnectionCut]) or offline, and every source that
+  /// was tried after the first cut was offline at its last attempt: the
+  /// connection went away and did not come back. A source that was cut at
+  /// its last attempt was reachable to the end, so that stays
+  /// [ModelErrorReason.httpError].
+  ModelErrorReason get reason => _lostConnection(attempts)
+      ? ModelErrorReason.offline
+      : overallReason(attempts);
+
+  static bool _lostConnection(List<ModelAttempt> attempts) {
+    final firstCut = attempts.indexWhere(isConnectionCut);
+    if (firstCut < 0) return false;
+    final last = <Object, ModelAttempt>{};
+    for (var i = 0; i < attempts.length; i++) {
+      final attempt = attempts[i];
+      if (attempt.reason != ModelErrorReason.offline &&
+          !isConnectionCut(attempt)) {
+        return false;
+      }
+      if (i > firstCut) last[attempt.uri ?? attempt.host] = attempt;
+    }
+    return last.isNotEmpty &&
+        last.values.every((a) => a.reason == ModelErrorReason.offline);
+  }
 
   @override
   String toString() => 'ModelFetchFailure: ${summarizeAttempts(attempts)}';

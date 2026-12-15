@@ -414,6 +414,138 @@ void main() {
       expect(failure.attempts[1].reason, ModelErrorReason.offline);
       expect(failure.reason, ModelErrorReason.httpError);
     });
+
+    // What each request to a host gets, in order; the last entry repeats.
+    // 'cut' sends 1000 bytes first when asked from zero, and nothing when
+    // asked for the rest, so only the first cut is a free resume.
+    ScriptedFetcher answering(Map<String, List<Object>> script) {
+      final asked = <String, int>{};
+      return ScriptedFetcher((uri, start) {
+        final answers = script[uri.host]!;
+        final index = asked.update(uri.host, (n) => n + 1, ifAbsent: () => 0);
+        final answer =
+            answers[index < answers.length ? index : answers.length - 1];
+        if (answer == 'cut') {
+          return cutBody(bytes, start, start == 0 ? 1000 : start);
+        }
+        if (answer == 'offline') {
+          throw FakeNetworkException('Connection refused', uri);
+        }
+        return statusResponse(answer as int);
+      });
+    }
+
+    Future<ModelFetchFailure> failed(Map<String, List<Object>> script) async {
+      final (failure, _) = await failureOf(
+        () => downloader(answering(script), attemptsPerHost: 2).fetchInto(
+          file,
+          [a, if (script.containsKey('b.example')) b],
+          MemoryModelSink(),
+        ),
+      );
+      return failure;
+    }
+
+    List<String> outcomes(ModelFetchFailure failure) => [
+      for (final attempt in failure.attempts)
+        '${attempt.host} ${isConnectionCut(attempt) ? 'cut' : attempt.outcome}',
+    ];
+
+    test('a host that only cuts: httpError', () async {
+      final failure = await failed({
+        'a.example': ['cut'],
+      });
+      expect(outcomes(failure), ['A cut', 'A cut', 'A cut']);
+      expect(failure.attempts.first.reason, ModelErrorReason.httpError);
+      expect(failure.reason, ModelErrorReason.httpError);
+    });
+
+    test('a cut, then no connection any more: offline', () async {
+      final failure = await failed({
+        'a.example': ['cut', 'offline'],
+      });
+      expect(outcomes(failure), ['A cut', 'A offline', 'A offline']);
+      expect(failure.reason, ModelErrorReason.offline);
+      // The attempt itself is still a cut.
+      expect(overallReason(failure.attempts), ModelErrorReason.httpError);
+    });
+
+    test('a cut, then every host out of reach: offline', () async {
+      final failure = await failed({
+        'a.example': ['cut', 'offline'],
+        'b.example': ['offline'],
+      });
+      expect(outcomes(failure), [
+        'A cut',
+        'A offline',
+        'A offline',
+        'B offline',
+        'B offline',
+      ]);
+      expect(failure.reason, ModelErrorReason.offline);
+    });
+
+    test('out of reach, then a cut and out of reach again: offline', () async {
+      final failure = await failed({
+        'a.example': ['offline'],
+        'b.example': ['cut', 'offline'],
+      });
+      expect(outcomes(failure), [
+        'A offline',
+        'A offline',
+        'B cut',
+        'B offline',
+        'B offline',
+      ]);
+      expect(failure.reason, ModelErrorReason.offline);
+    });
+
+    test('never a connection: offline', () async {
+      final failure = await failed({
+        'a.example': ['offline'],
+        'b.example': ['offline'],
+      });
+      expect(outcomes(failure), [
+        'A offline',
+        'A offline',
+        'B offline',
+        'B offline',
+      ]);
+      expect(failure.reason, ModelErrorReason.offline);
+    });
+
+    test(
+      'a host that cuts to the end, then one out of reach: httpError',
+      () async {
+        final failure = await failed({
+          'a.example': ['cut'],
+          'b.example': ['offline'],
+        });
+        expect(outcomes(failure), [
+          'A cut',
+          'A cut',
+          'A cut',
+          'B offline',
+          'B offline',
+        ]);
+        expect(failure.reason, ModelErrorReason.httpError);
+      },
+    );
+
+    test('a cut on one host, a 404 on the next: httpError', () async {
+      for (final hostA in [
+        ['cut'],
+        ['cut', 'offline'],
+      ]) {
+        final failure = await failed({
+          'a.example': hostA,
+          'b.example': [404],
+        });
+        expect(outcomes(failure).last, 'B 404');
+        expect(outcomes(failure).first, 'A cut');
+        expect(failure.reason, ModelErrorReason.httpError);
+      }
+    });
   });
 }
 
