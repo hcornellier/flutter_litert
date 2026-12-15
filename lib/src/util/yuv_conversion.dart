@@ -184,8 +184,20 @@ class PackedYuv {
 /// [into] optionally receives the packed bytes instead of allocating a
 /// fresh buffer, which matters in per-frame camera loops: a 720p pack
 /// otherwise allocates and zero-fills ~1.4 MB per call. Its length must be
-/// exactly `w * h * 3 ~/ 2`, where `w` and `h` are [width] and [height]
-/// rounded up to even (throws [ArgumentError] otherwise).
+/// exactly the packed size, with [width] and [height] rounded up to even:
+///
+/// ```dart
+/// final w = width + (width & 1);
+/// final h = height + (height & 1);
+/// final into = Uint8List(w * h * 3 ~/ 2);
+/// ```
+///
+/// Any other length throws [ArgumentError]. For an even-size frame this is
+/// `width * height * 3 ~/ 2`, as before 4.5.0. For an odd-size frame a
+/// buffer of `width * height * 3 ~/ 2` bytes is too small, so a call that
+/// returned null before 4.5.0 (odd sizes were rejected before [into] was
+/// looked at) now throws [ArgumentError] unless the buffer has the length
+/// above.
 /// Every byte is written (a truncated luma plane zero-fills its tail, and
 /// so does a truncated chroma plane of an even-size frame), so a reused
 /// buffer needs no clearing and the output is byte-identical to the

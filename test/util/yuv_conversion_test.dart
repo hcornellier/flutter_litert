@@ -354,6 +354,31 @@ void main() {
         202, 102, 203, 0, //
       ]);
     });
+
+    test('into buffer length follows the documented formula', () {
+      // w * h * 3 ~/ 2 with width and height rounded up to even.
+      for (final (width, height) in [(4, 4), (5, 4), (4, 5), (5, 5), (1, 1)]) {
+        final frame = YuvTestFrame(
+          layout: YuvLayout.nv12,
+          width: width,
+          height: height,
+        );
+        final w = width + (width & 1);
+        final h = height + (height & 1);
+        final into = Uint8List(w * h * 3 ~/ 2);
+
+        final packed = frame.pack(into: into)!;
+        expect(identical(packed.bytes, into), isTrue);
+        expect(packed.bytes, frame.expectedPacked());
+        for (final wrong in [into.length - 1, into.length + 1]) {
+          expect(
+            () => frame.pack(into: Uint8List(wrong)),
+            throwsArgumentError,
+            reason: '${width}x$height, $wrong bytes',
+          );
+        }
+      }
+    });
   });
 
   group('packYuv420 - every layout, size and row stride', () {
