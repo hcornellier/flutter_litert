@@ -3,8 +3,6 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_litert/model_loading.dart';
 import 'package:flutter_litert/src/model_loading/model_fetch.dart';
-import 'package:flutter_litert/src/model_loading/model_http.dart'
-    show ModelRedirectException;
 import 'package:flutter_test/flutter_test.dart';
 
 import 'test_manifest.dart';

@@ -30,6 +30,7 @@ export 'src/model_loading/model_http.dart'
         ModelFetcher,
         ModelNetworkException,
         ModelRangeFetcher,
+        ModelRedirectException,
         parseContentRangeStart;
 export 'src/model_loading/model_provider.dart';
 export 'src/model_loading/model_sha256.dart' show ModelSha256, sha256Hex;
