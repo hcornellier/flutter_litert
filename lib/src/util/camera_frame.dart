@@ -411,6 +411,12 @@ bool _defaultIsBgra(dynamic cameraImage) {
 /// platform) vs. RGBA (camera_desktop 1.x on Linux and Windows) for the
 /// single-plane path; it is ignored for YUV input.
 ///
+/// camera_avfoundation reports no `bytesPerPixel`, so the mapping below gives
+/// its BGRA plane (iOS, unless `ImageFormatGroup.yuv420` is requested) a
+/// `pixelStride` of 1, and this function returns null for it.
+/// [prepareCameraFrameFromImage] recognises that plane; a caller that maps
+/// the planes itself must pass a `pixelStride` of 4 for it.
+///
 /// Typical usage:
 /// ```dart
 /// camera.startImageStream((CameraImage image) async {
