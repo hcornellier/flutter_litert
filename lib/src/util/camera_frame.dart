@@ -457,18 +457,42 @@ Map<String, dynamic> cameraFrameRpcFields(
 /// The pure-Dart counterpart of each detector's OpenCV decode: the
 /// `cameraFrameToBgrMat`-style step that follows stays per-detector (they own
 /// the opencv dependency), this only rebuilds the backend-neutral descriptor.
+///
+/// `visibleWidth` and `visibleHeight` are optional in [message]: a message
+/// without them, as built before 4.5.0, decodes with the visible size equal
+/// to `width` and `height`. When present, each must equal its packed
+/// counterpart or lie between 1 and it; any other value throws a
+/// [RangeError], because a decoder would crop outside the image. A missing
+/// or wrongly typed required field throws a [TypeError] and an unknown
+/// `conversion` or `rotation` index a [RangeError], as before.
 CameraFrame cameraFrameFromRpcMessage(Map message, Uint8List bytes) {
   final int? rotationIndex = message['rotation'] as int?;
+  final int width = message['width'] as int;
+  final int height = message['height'] as int;
   return CameraFrame(
     bytes: bytes,
-    width: message['width'] as int,
-    height: message['height'] as int,
+    width: width,
+    height: height,
     strideCols: message['strideCols'] as int,
-    visibleWidth: message['visibleWidth'] as int?,
-    visibleHeight: message['visibleHeight'] as int?,
+    visibleWidth: _visibleSize(message['visibleWidth'], width, 'visibleWidth'),
+    visibleHeight: _visibleSize(
+      message['visibleHeight'],
+      height,
+      'visibleHeight',
+    ),
     conversion: CameraFrameConversion.values[message['conversion'] as int],
     rotation: rotationIndex == null
         ? null
         : CameraFrameRotation.values[rotationIndex],
   );
+}
+
+/// The visible size [value] of an RPC message, checked against the [packed]
+/// size it must fit in. Null (absent) and [packed] itself always pass, so a
+/// frame with no padding decodes whatever its size.
+int? _visibleSize(Object? value, int packed, String name) {
+  final int? visible = value as int?;
+  if (visible == null || visible == packed) return visible;
+  RangeError.checkValueInInterval(visible, 1, packed, name);
+  return visible;
 }
