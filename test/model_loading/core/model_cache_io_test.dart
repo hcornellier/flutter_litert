@@ -324,6 +324,119 @@ void main() {
     }
   });
 
+  group('the verification stamp', () {
+    final sep = Platform.pathSeparator;
+    final bytes = Uint8List.fromList(List.generate(5000, (i) => i & 0xff));
+    final sha = sha256Hex(bytes);
+    final longAgo = DateTime.now().subtract(const Duration(hours: 2));
+    late File file;
+
+    setUp(() async {
+      await cache.write('a.tflite', bytes);
+      file = File(await cache.pathOf('a.tflite'));
+      file.setLastModifiedSync(longAgo);
+    });
+
+    test('describes the file hashOf read', () async {
+      expect(await cache.hashOf(file.path), (bytes.length, sha));
+      await cache.stamp('a.tflite', sha);
+      expect(await cache.isStamped('a.tflite', sha, bytes.length), isTrue);
+      expect(
+        File('${file.path}.verified').readAsStringSync(),
+        '$sha ${bytes.length} '
+        '${file.lastModifiedSync().millisecondsSinceEpoch}',
+      );
+    });
+
+    test('is not written for a file changed after it was hashed', () async {
+      await cache.hashOf(file.path);
+      // Same size, other content: only the modification time shows it.
+      file.writeAsBytesSync(Uint8List(bytes.length));
+      await cache.stamp('a.tflite', sha);
+      expect(File('${file.path}.verified').existsSync(), isFalse);
+      expect(await cache.isStamped('a.tflite', sha, bytes.length), isFalse);
+    });
+
+    test('is not written without a hash, or for another SHA-256', () async {
+      await cache.stamp('a.tflite', sha);
+      expect(File('${file.path}.verified').existsSync(), isFalse);
+      await cache.hashOf(file.path);
+      await cache.stamp('a.tflite', 'cd' * 32);
+      expect(File('${file.path}.verified').existsSync(), isFalse);
+      // One hash gives one stamp.
+      await cache.stamp('a.tflite', sha);
+      expect(File('${file.path}.verified').existsSync(), isFalse);
+    });
+
+    test('a later change of size or time is detected', () async {
+      await cache.hashOf(file.path);
+      await cache.stamp('a.tflite', sha);
+      file.setLastModifiedSync(longAgo.add(const Duration(minutes: 1)));
+      expect(await cache.isStamped('a.tflite', sha, bytes.length), isFalse);
+    });
+
+    for (final keepSource in [false, true]) {
+      test('commit refuses an import changed after it was hashed '
+          '(keepSource: $keepSource)', () async {
+        final source = File('${directory.path}${sep}import.bin')
+          ..writeAsBytesSync(bytes);
+        source.setLastModifiedSync(longAgo);
+        await cache.delete('a.tflite');
+        await cache.hashOf(source.path);
+        source.writeAsBytesSync(Uint8List(bytes.length));
+        await expectLater(
+          cache.commit(
+            'a.tflite',
+            source.path,
+            sha256: sha,
+            keepSource: keepSource,
+          ),
+          throwsA(isA<FileSystemException>()),
+        );
+        expect(source.existsSync(), isTrue);
+        expect(names(), isEmpty);
+      });
+
+      test('commit stamps an import as it was hashed '
+          '(keepSource: $keepSource)', () async {
+        final source = File('${directory.path}${sep}import.bin')
+          ..writeAsBytesSync(bytes);
+        source.setLastModifiedSync(longAgo);
+        await cache.delete('a.tflite');
+        await cache.hashOf(source.path);
+        await cache.commit(
+          'a.tflite',
+          source.path,
+          sha256: sha,
+          keepSource: keepSource,
+        );
+        expect(source.existsSync(), keepSource);
+        expect(names(), ['a.tflite', 'a.tflite.verified']);
+        expect(await cache.read('a.tflite'), bytes);
+        final stamp = File('${file.path}.verified').readAsStringSync();
+        expect(
+          stamp,
+          '$sha ${bytes.length} '
+          '${file.lastModifiedSync().millisecondsSinceEpoch}',
+        );
+      });
+    }
+
+    test('commit stamps a part a download wrote as it is', () async {
+      await cache.delete('a.tflite');
+      final part = await cache.openPart('a.tflite');
+      await part.add(bytes);
+      await part.close();
+      final written = File(part.path).lastModifiedSync();
+      await cache.commit('a.tflite', part.path, sha256: sha);
+      expect(
+        File('${file.path}.verified').readAsStringSync(),
+        '$sha ${bytes.length} ${written.millisecondsSinceEpoch}',
+      );
+      expect(names(), ['a.tflite', 'a.tflite.verified']);
+    });
+  });
+
   test('delete removes one file', () async {
     await cache.write('a.tflite', Uint8List.fromList([1]));
     await cache.write('b.tflite', Uint8List.fromList([2]));

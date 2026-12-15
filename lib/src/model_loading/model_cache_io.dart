@@ -76,6 +76,7 @@ class ModelCache {
   /// Removes [fileName] (and its verification stamp) from the cache, if
   /// present.
   Future<void> delete(String fileName) async {
+    _hashed.remove(canonicalPath((await _file(fileName)).path));
     for (final name in [fileName, '$fileName$_stampSuffix']) {
       try {
         await (await _file(name)).delete();
@@ -469,6 +470,14 @@ class ModelCache {
   /// [keepSource] is true, it is copied (through a `.part` file, then
   /// renamed), and without [keepSource] the source is deleted after the
   /// copy.
+  ///
+  /// The stamp describes the file as it was when its content was checked.
+  /// For a file [hashOf] read (an import), that is its size and
+  /// modification time before it was read: when they have changed since,
+  /// nothing is moved and this throws a [FileSystemException]. For any
+  /// other file (a `.part` file a download wrote and hashed as it wrote),
+  /// it is the file as it is now, before it is moved. A file that changes
+  /// between that and the stamp gets no stamp.
   Future<String> commit(
     String fileName,
     String path, {
@@ -479,6 +488,27 @@ class ModelCache {
     await directory.create(recursive: true);
     final target = await _file(fileName);
     final source = File(path);
+    final sourceKey = canonicalPath(path);
+    final hashed = _hashed.containsKey(sourceKey);
+    final seen = _hashed.remove(sourceKey);
+
+    // The source now; for one [hashOf] read, only as it was then.
+    Future<FileStat> unchanged() async {
+      final stat = await source.stat();
+      if (hashed &&
+          (seen == null ||
+              seen.$3 != sha256.toLowerCase() ||
+              stat.size != seen.$1 ||
+              stat.modified != seen.$2)) {
+        throw FileSystemException(
+          'The file changed while its SHA-256 was checked',
+          path,
+        );
+      }
+      return stat;
+    }
+
+    var moved = await unchanged();
     // An old stamp must never describe the new file.
     await _deleteQuietly(File('${target.path}$_stampSuffix'));
     Future<void> copy() async {
@@ -486,6 +516,8 @@ class ModelCache {
       await part.close();
       try {
         await source.copy(part.path);
+        await unchanged();
+        moved = await File(part.path).stat();
         await File(part.path).rename(target.path);
       } catch (_) {
         await part.discard();
@@ -504,21 +536,56 @@ class ModelCache {
         await _deleteQuietly(source);
       }
     }
-    await stamp(fileName, sha256);
+    await _writeStamp(target, sha256, moved.size, moved.modified);
     return target.path;
   }
 
-  /// Writes the verification stamp of [fileName], whose content the caller
-  /// has checked against [sha256]. Nothing is written through a link at the
-  /// stamp's name.
+  /// What [hashOf] saw of each file it read, by [canonicalPath]: its size
+  /// and modification time before it was read, and its SHA-256. Null for a
+  /// file that changed while it was read. Taken out by [stamp] and
+  /// [commit].
+  final Map<String, (int, DateTime, String)?> _hashed = {};
+
+  /// Writes the verification stamp of [fileName] after [hashOf] read the
+  /// cached file and found [sha256].
+  ///
+  /// The stamp holds [sha256] and the size and modification time the file
+  /// had before it was read, and is only written when the file still has
+  /// them. So nothing is written when [hashOf] has not read the file since
+  /// the last stamp, found another SHA-256, or the file changed while or
+  /// after it was read; and nothing through a link at the stamp's name.
+  ///
+  /// What a stamp detects later ([isStamped]) is a change of the file's
+  /// size or modification time. It does not detect a rewrite with the same
+  /// size that leaves the modification time as it was (set back, or made
+  /// within the same tick of the file system's clock as the change before
+  /// it): that needs the full hash, which the stamp is there to avoid.
   Future<void> stamp(String fileName, String sha256) async {
     final target = await _file(fileName);
+    final seen = _hashed.remove(canonicalPath(target.path));
+    if (seen == null || seen.$3 != sha256.toLowerCase()) return;
+    await _writeStamp(target, sha256, seen.$1, seen.$2);
+  }
+
+  /// Writes the stamp of [target] for [sha256] when it has [size] and
+  /// [modified] (what it had when its content was checked), and the stamp's
+  /// name is not a link.
+  Future<void> _writeStamp(
+    File target,
+    String sha256,
+    int size,
+    DateTime modified,
+  ) async {
     final stampFile = File('${target.path}$_stampSuffix');
     if (await FileSystemEntity.isLink(stampFile.path)) return;
     final stat = await target.stat();
+    if (stat.type != FileSystemEntityType.file ||
+        stat.size != size ||
+        stat.modified != modified) {
+      return;
+    }
     await stampFile.writeAsString(
-      '${sha256.toLowerCase()} ${stat.size} '
-      '${stat.modified.millisecondsSinceEpoch}',
+      '${sha256.toLowerCase()} $size ${modified.millisecondsSinceEpoch}',
       flush: true,
     );
   }
@@ -550,16 +617,34 @@ class ModelCache {
 
   /// The size and SHA-256 of the file at [path], read in chunks (the file
   /// is never held whole in memory). Null when there is no such file.
+  ///
+  /// The size and modification time the file had before it was read are
+  /// kept for [stamp] and [commit], which only stamp a file that still has
+  /// them; a file that changed while it was read gets no stamp.
   Future<(int, String)?> hashOf(String path) async {
+    final key = canonicalPath(path);
+    _hashed.remove(key);
     final hash = ModelSha256();
+    final FileStat before;
     try {
+      before = await FileStat.stat(path);
       await for (final chunk in File(path).openRead()) {
         hash.add(chunk);
       }
     } on FileSystemException {
       return null;
     }
-    return (hash.length, hash.closeHex());
+    final length = hash.length;
+    final sha256 = hash.closeHex();
+    final after = await FileStat.stat(path);
+    _hashed[key] =
+        before.type == FileSystemEntityType.file &&
+            before.size == length &&
+            after.size == length &&
+            after.modified == before.modified
+        ? (length, before.modified, sha256)
+        : null;
+    return (length, sha256);
   }
 
   /// Deletes the `.part` files of [fileName] that were last written to more
