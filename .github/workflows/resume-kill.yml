@@ -2,11 +2,17 @@ name: restart test
 
 # The resume unit tests and the restart test of
 # example/model_loading_test_host (tool/resume_kill_test.sh): an app killed
-# partway through a download continues it on its next start. Not part of
-# the push and pull request CI. Run it from the Actions tab (runs and jobs
-# as inputs), or push a branch named ci/resume-kill-<runs>x, optionally
-# followed by job names, each after a plus sign:
-# ci/resume-kill-10x+macos+ios.
+# partway through a download continues it on its next start.
+#
+# It runs once per job on a pull request that touches the download code,
+# the resume unit tests, the host app or what this workflow uses, so a
+# change to them cannot land without the restart test. Its jobs run side by
+# side and are limited to 40 (linux), 45 (windows, macos) and 60 minutes
+# (ios, android), less than the 120 minutes of the iOS job of
+# model-loading.yml, which runs on the same pull requests. To run it several
+# times, use the Actions tab (runs and jobs as inputs), or push a branch
+# named ci/resume-kill-<runs>x, optionally followed by job names, each after
+# a plus sign: ci/resume-kill-10x+macos+ios.
 # Job names: linux, windows, macos, ios, android. At most three macOS
 # runners at once: macOS and iOS share them.
 on:
@@ -18,6 +24,22 @@ on:
       jobs:
         description: 'Jobs, separated by spaces'
         default: 'linux windows macos ios android'
+  pull_request:
+    paths:
+      - 'lib/model_loading*.dart'
+      - 'lib/src/model_loading/**'
+      - 'test/model_loading/large/**'
+      - 'example/model_loading_test_host/**'
+      - '.github/workflows/resume-kill.yml'
+      - 'pubspec.yaml'
+      # The actions and scripts the jobs below use.
+      - '.github/actions/**'
+      - 'scripts/android_sdk_packages.sh'
+      - 'scripts/gradle_distribution.sh'
+      - 'scripts/use_local_coreml_xcframework.sh'
+      # Last, so that it applies to every folder above: a change made only
+      # of Markdown files starts no run.
+      - '!**.md'
   push:
     branches:
       - 'ci/resume-kill-*x*'
@@ -25,9 +47,11 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request cancels the run of its previous commit; runs
+# by hand and of a ci/resume-kill branch are never cancelled.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   FLUTTER_VERSION: '3.50.0'
@@ -62,7 +86,9 @@ jobs:
           import sys
 
           names = ['linux', 'windows', 'macos', 'ios', 'android']
-          if os.environ['EVENT'] == 'workflow_dispatch':
+          if os.environ['EVENT'] == 'pull_request':
+              runs, chosen = 1, names
+          elif os.environ['EVENT'] == 'workflow_dispatch':
               if not re.fullmatch(r'\d+', os.environ['RUNS'].strip()):
                   sys.exit('runs must be a number')
               runs = int(os.environ['RUNS'])

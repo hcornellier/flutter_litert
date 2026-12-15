@@ -14,8 +14,9 @@ name: model loading
 # files are never cached between runs: tool/bundle_models.sh starts from an
 # empty folder and checks that the command downloaded every one of them.
 #
-# It runs on a pull request that touches these libraries, their tests or the
-# host. To run it several times in a row on every runner kind, which is how a
+# It runs on a pull request that touches these libraries, their tests, the
+# host, the plugin's native build files (every app job builds them), or a
+# script or action a job here uses. To run it several times in a row on every runner kind, which is how a
 # new or changed test is counted before it lands:
 #   - by hand: Actions, "model loading", Run workflow, or
 #       gh workflow run model-loading.yml --ref <branch> -f runs=10 -f only='macos ios'
@@ -57,9 +58,27 @@ on:
       - 'lib/src/model_loading/**'
       - 'test/model_loading/**'
       - 'example/model_loading_test_host/**'
-      - '!example/model_loading_test_host/**.md'
       - '.github/workflows/model-loading.yml'
       - 'pubspec.yaml'
+      # The actions and scripts the jobs below use.
+      - '.github/actions/**'
+      - 'scripts/android_flutter_test.sh'
+      - 'scripts/android_sdk_packages.sh'
+      - 'scripts/gradle_distribution.sh'
+      - 'scripts/gradle_not_found.sh'
+      - 'scripts/ios_simulator_launch/**'
+      - 'scripts/use_local_coreml_xcframework.sh'
+      # The plugin's native build files, which the host app builds on every
+      # platform.
+      - 'android/**'
+      - 'ios/**'
+      - 'linux/**'
+      - 'macos/**'
+      - 'windows/**'
+      - 'src/**'
+      # Last, so that it applies to every folder above: a change made only
+      # of Markdown files starts no run.
+      - '!**.md'
   push:
     branches:
       - 'ci/model-loading-*x*'
