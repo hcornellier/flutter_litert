@@ -41,11 +41,18 @@ enum YuvLayout {
 /// native colour-conversion routine.
 ///
 /// The [bytes] buffer has length `width * height * 3 ~/ 2` and is laid out as
-/// described by [layout]. [width] and [height] refer to the packed luma (Y)
-/// plane, which [packYuv420] always makes even-sized: a frame with an odd
-/// width or height gets one extra column or row, and [visibleWidth] and
-/// [visibleHeight] give the frame's real size. Crop the decoded image to
-/// that size when it differs from [width] x [height].
+/// described by [layout]. [width] and [height] are the packed size: the size
+/// of the luma (Y) plane inside [bytes], which [packYuv420] always makes
+/// even. They are not the camera frame's size when that is odd: a frame with
+/// an odd width or height gets one extra column or row, and [visibleWidth]
+/// and [visibleHeight] give the frame's real size.
+///
+/// Build the image to decode from [width] x [height] (see [sourceLayout]).
+/// The decoded image is [width] x [height] too, and the camera frame is its
+/// top-left [visibleWidth] x [visibleHeight] pixels: the extra column is the
+/// last one (`x == width - 1`) and the extra row is the last one
+/// (`y == height - 1`). Crop the decoded image to the visible size when it
+/// differs from [width] x [height].
 class PackedYuv {
   /// Packed YUV bytes (Y plane first, chroma layout per [layout]).
   final Uint8List bytes;
@@ -53,10 +60,14 @@ class PackedYuv {
   /// Memory layout of [bytes].
   final YuvLayout layout;
 
-  /// Packed luma plane width, in pixels.
+  /// Width of the packed luma plane in [bytes], in pixels. Always even when
+  /// produced by [packYuv420]: one more than the camera frame's width when
+  /// that is odd (see [visibleWidth]).
   final int width;
 
-  /// Packed luma plane height, in pixels.
+  /// Height of the packed luma plane in [bytes], in pixels. Always even when
+  /// produced by [packYuv420]: one more than the camera frame's height when
+  /// that is odd (see [visibleHeight]).
   final int height;
 
   /// Width of the camera frame inside the packed buffer, in pixels. Equals
@@ -80,7 +91,8 @@ class PackedYuv {
        visibleHeight = visibleHeight ?? height;
 
   /// Source layout for reconstructing this packed YUV buffer in an image
-  /// backend.
+  /// backend. It describes the packed size ([width] x [height]), not the
+  /// visible size.
   PackedImageLayout get sourceLayout => PackedImageLayout(
     rows: height + height ~/ 2,
     cols: width,

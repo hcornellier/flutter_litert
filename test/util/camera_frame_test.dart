@@ -218,6 +218,110 @@ void main() {
     });
   });
 
+  group('CameraFrame - where the padding of an odd YUV frame is', () {
+    // The converted image of a 3x5 frame is 4x6. Marks each of its pixels:
+    // 0 for the camera image, 1 for the added column, 2 for the added row,
+    // 3 for the corner in both.
+    const w = 4, h = 6, visibleW = 3, visibleH = 5;
+    final converted = [
+      for (int y = 0; y < h; y++)
+        [
+          for (int x = 0; x < w; x++)
+            (x >= visibleW ? 1 : 0) + (y >= visibleH ? 2 : 0),
+        ],
+    ];
+
+    /// [image] rotated the way OpenCV's `ROTATE_90_CLOCKWISE`, `ROTATE_180`
+    /// and `ROTATE_90_COUNTERCLOCKWISE` rotate it.
+    List<List<int>> rotate(List<List<int>> image, CameraFrameRotation? r) {
+      final int rows = image.length, cols = image[0].length;
+      return switch (r) {
+        null => image,
+        CameraFrameRotation.cw90 => [
+          for (int y = 0; y < cols; y++)
+            [for (int x = 0; x < rows; x++) image[rows - 1 - x][y]],
+        ],
+        CameraFrameRotation.cw180 => [
+          for (int y = 0; y < rows; y++)
+            [for (int x = 0; x < cols; x++) image[rows - 1 - y][cols - 1 - x]],
+        ],
+        CameraFrameRotation.cw270 => [
+          for (int y = 0; y < cols; y++)
+            [for (int x = 0; x < rows; x++) image[x][cols - 1 - y]],
+        ],
+      };
+    }
+
+    test('the packed frame carries the sizes the layout is built from', () {
+      final yuv = YuvTestFrame(
+        layout: YuvLayout.nv12,
+        width: visibleW,
+        height: visibleH,
+      );
+      final frame = prepareCameraFrame(
+        width: visibleW,
+        height: visibleH,
+        planes: yuv.planes,
+        rotation: CameraFrameRotation.cw90,
+      )!;
+
+      expect((frame.width, frame.height), (w, h));
+      expect(frame.strideCols, w);
+      expect((frame.visibleWidth, frame.visibleHeight), (visibleW, visibleH));
+      // The luma of the added column and row repeats the last real ones.
+      for (int y = 0; y < h; y++) {
+        for (int x = 0; x < w; x++) {
+          final int sx = x < visibleW ? x : visibleW - 1;
+          final int sy = y < visibleH ? y : visibleH - 1;
+          expect(frame.bytes[y * w + x], yuv.yuv.y[sy * visibleW + sx]);
+        }
+      }
+    });
+
+    test('before rotation it is the last column and the last row', () {
+      for (int y = 0; y < h; y++) {
+        for (int x = 0; x < w; x++) {
+          expect(converted[y][x] & 1, x == w - 1 ? 1 : 0);
+          expect(converted[y][x] & 2, y == h - 1 ? 2 : 0);
+        }
+      }
+    });
+
+    test('after rotating the whole converted image it moves as documented', () {
+      // (where the added column is, where the added row is), each one of
+      // 'first row', 'last row', 'first column', 'last column'.
+      const documented = {
+        null: ('last column', 'last row'),
+        CameraFrameRotation.cw90: ('last row', 'first column'),
+        CameraFrameRotation.cw180: ('first column', 'first row'),
+        CameraFrameRotation.cw270: ('first row', 'last column'),
+      };
+      for (final MapEntry(key: rotation, value: (column, row))
+          in documented.entries) {
+        final image = rotate(converted, rotation);
+        final int rows = image.length, cols = image[0].length;
+        final bool swapped =
+            rotation == CameraFrameRotation.cw90 ||
+            rotation == CameraFrameRotation.cw270;
+        expect((cols, rows), swapped ? (h, w) : (w, h), reason: '$rotation');
+
+        bool isAt(String edge, int x, int y) => switch (edge) {
+          'first row' => y == 0,
+          'last row' => y == rows - 1,
+          'first column' => x == 0,
+          _ => x == cols - 1,
+        };
+        for (int y = 0; y < rows; y++) {
+          for (int x = 0; x < cols; x++) {
+            final reason = '$rotation ($x, $y)';
+            expect(image[y][x] & 1 != 0, isAt(column, x, y), reason: reason);
+            expect(image[y][x] & 2 != 0, isAt(row, x, y), reason: reason);
+          }
+        }
+      }
+    });
+  });
+
   group('PackedYuv.sourceLayout', () {
     test('matches packed bytes for I420', () {
       final packed = PackedYuv(

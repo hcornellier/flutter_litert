@@ -70,7 +70,9 @@ enum CameraFrameDecodeOrder {
 /// constants (for example OpenCV `COLOR_*` and `ROTATE_*` values), while this
 /// plan centralizes source-buffer layout, stride padding, and operation order.
 class CameraFrameDecodePlan {
-  /// The packed source layout to reconstruct before colour conversion.
+  /// The packed source layout to reconstruct before colour conversion. For
+  /// YUV it describes the packed (even) size, which is larger than
+  /// [visibleWidth] x [visibleHeight] for a frame of odd width or height.
   final PackedImageLayout sourceLayout;
 
   /// Logical image width before [rotation], excluding stride padding and the
@@ -124,26 +126,48 @@ class CameraFrameDecodePlan {
 /// The [bytes] buffer is either a tightly-packed YUV420 buffer produced by
 /// `packYuv420`, or the raw 4-channel plane of a desktop BGRA/RGBA frame.
 ///
-/// - [width], [height]: the pixel dimensions before any [rotation]. For YUV
-///   this matches the packed luma plane, which is always even-sized; for
+/// - [width], [height]: the pixel dimensions before any [rotation]. For
 ///   BGRA/RGBA this is the logical image size (which may be smaller than the
-///   buffer's stride width).
+///   buffer's stride width). For YUV this is the packed size, the size of
+///   the luma plane inside [bytes], which is always even: it is one larger
+///   than the camera image's width or height when that is odd.
 /// - [visibleWidth], [visibleHeight]: the camera image's real size within
-///   [width] x [height]. They differ only for a YUV frame with an odd width
-///   or height, which `packYuv420` pads by one column or row.
+///   [width] x [height], before any [rotation]. They differ only for a YUV
+///   frame with an odd width or height, which `packYuv420` pads by one
+///   column or row. Use them, not [width] and [height], for the size of the
+///   image a detector sees and for mapping its coordinates.
 /// - [strideCols]: the Mat column count used when reconstructing a 4-channel
 ///   Mat from a BGRA/RGBA buffer (`rowStride ~/ 4`). For YUV frames this
-///   equals [width] since `packYuv420` produces a tightly-packed buffer.
+///   equals [width], the packed width, since `packYuv420` produces a
+///   tightly-packed buffer.
 /// - [conversion]: which colour conversion to apply.
 /// - [rotation]: optional post-conversion rotation, or null for none.
+///
+/// Where the padding of an odd-size YUV frame is: the colour-converted image
+/// is [width] x [height], the camera image is its top-left [visibleWidth] x
+/// [visibleHeight] pixels, the added column is the last one
+/// (`x == width - 1`) and the added row is the last one
+/// (`y == height - 1`). Crop to the visible size before rotating. A consumer
+/// that rotates the whole converted image first finds the padding moved:
+///
+/// | [rotation] | added column is | added row is |
+/// |---|---|---|
+/// | null | the last column | the last row |
+/// | [CameraFrameRotation.cw90] | the last row | the first column |
+/// | [CameraFrameRotation.cw180] | the first column | the first row |
+/// | [CameraFrameRotation.cw270] | the first row | the last column |
 class CameraFrame {
   /// The packed pixel bytes, ready for colour conversion.
   final Uint8List bytes;
 
-  /// Width in pixels (pre-rotation). For YUV this is the packed luma width.
+  /// Width in pixels (pre-rotation). For BGRA/RGBA this is the image width.
+  /// For YUV this is the packed luma width, which is even: one more than
+  /// [visibleWidth] when the camera image's width is odd.
   final int width;
 
-  /// Height in pixels (pre-rotation). For YUV this is the packed luma height.
+  /// Height in pixels (pre-rotation). For BGRA/RGBA this is the image
+  /// height. For YUV this is the packed luma height, which is even: one more
+  /// than [visibleHeight] when the camera image's height is odd.
   final int height;
 
   /// Width of the camera image in pixels (pre-rotation). Equals [width]
@@ -158,7 +182,8 @@ class CameraFrame {
 
   /// Mat column count when reconstructing a Mat from [bytes]. For BGRA/RGBA
   /// this is `rowStride ~/ 4` and may exceed [width] (in which case the
-  /// consumer should crop to [width] × [height]). For YUV this equals [width].
+  /// consumer should crop to [width] × [height]). For YUV this equals
+  /// [width], the packed width, and the Mat has `height + height ~/ 2` rows.
   final int strideCols;
 
   /// Colour conversion to apply.
@@ -327,9 +352,11 @@ bool _defaultIsBgra(dynamic cameraImage) {
 /// - **3 planes** -> NV21 or I420 (auto-detected from U pixel stride). Repacked
 ///   tightly via `packYuv420`.
 ///
-/// A YUV frame with an odd width or height is padded to even by `packYuv420`;
-/// the returned frame's [CameraFrame.visibleWidth] and
-/// [CameraFrame.visibleHeight] give its real size.
+/// A YUV frame with an odd width or height is padded to even by `packYuv420`:
+/// the returned frame's [CameraFrame.width], [CameraFrame.height] and
+/// [CameraFrame.strideCols] are the packed size, one larger than the [width]
+/// or [height] passed in, and its [CameraFrame.visibleWidth] and
+/// [CameraFrame.visibleHeight] are the [width] and [height] passed in.
 ///
 /// Returns null for unsupported shapes (empty planes, missing U plane for
 /// YUV, non-positive width/height for YUV420).
