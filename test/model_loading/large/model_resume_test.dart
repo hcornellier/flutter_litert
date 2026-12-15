@@ -149,6 +149,31 @@ void main() {
       }
     });
 
+    // An exception used to come back as cacheWriteFailed, and either kind
+    // of error left the part held for the life of the process.
+    for (final Object bug in [
+      const FormatException('thrown by the app'),
+      StateError('thrown by the app'),
+    ]) {
+      test('a progress callback that throws a ${bug.runtimeType} at the '
+          'start frees the part', () async {
+        await abandonAt(half);
+        // The first event is the bytes on disk, before any request.
+        await expectLater(
+          models().loadFile(bigName, onProgress: (p) => throw bug),
+          throwsA(same(bug)),
+        );
+        expect(server.requests, isEmpty);
+        expect(File(sep(partName)).lengthSync(), half);
+        // Nothing holds the part any more: the next download in this
+        // process continues it instead of starting a part of its own.
+        final path = await models().loadFile(bigName);
+        await expectVerified(path);
+        expect(server.requests, ['bytes=$half- if-range="v1"']);
+        expect(server.sent, size - half);
+      });
+    }
+
     test('a complete part is moved into place without the network', () async {
       leavePart(syntheticBytes(0, size));
       final path = await models().loadFile(bigName);

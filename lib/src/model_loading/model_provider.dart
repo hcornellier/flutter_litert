@@ -624,17 +624,24 @@ abstract class ModelProvider {
         part = resumable;
         final origin = resumable.origin;
         if (resumable.length > 0) {
-          if (origin != null &&
-              _downloader!.canResume &&
-              sources.any((s) => s.uri == origin.uri)) {
-            held = ModelHeldPrefix(
-              uri: origin.uri,
-              validator: origin.validator,
-              hash: await resumable.hashHeld(),
-            );
-            onBytes?.call(resumable.length);
-          } else {
-            await resumable.reset();
+          try {
+            if (origin != null &&
+                _downloader!.canResume &&
+                sources.any((s) => s.uri == origin.uri)) {
+              held = ModelHeldPrefix(
+                uri: origin.uri,
+                validator: origin.validator,
+                hash: await resumable.hashHeld(),
+              );
+            } else {
+              await resumable.reset();
+            }
+          } catch (_) {
+            // Its bytes cannot be read, or cannot be dropped: nothing a
+            // later try could continue. Let go of it, so that the next try
+            // starts a new one.
+            await _discard(resumable);
+            rethrow;
           }
         }
       }
@@ -642,6 +649,17 @@ abstract class ModelProvider {
       throw _cacheWriteFailed(name, prefix, e, stage: 'started');
     }
     final resumable = part is ModelResumablePartSink ? part : null;
+    if (held != null) {
+      // Progress starts at the bytes on disk.
+      try {
+        onBytes?.call(part.length);
+      } catch (_) {
+        // The app's own callback threw. The part is as good as it was:
+        // release it for the next try, and let the error through as it is.
+        await _keep(resumable!);
+        rethrow;
+      }
+    }
     try {
       await _downloader!.fetchInto(
         entry,
@@ -687,8 +705,9 @@ abstract class ModelProvider {
       );
       await resumable?.finish();
       return path;
-    } on Exception catch (e) {
+    } catch (e) {
       await _discard(part);
+      if (e is! Exception) rethrow;
       throw _cacheWriteFailed(name, prefix, e, stage: 'downloaded');
     }
   }
