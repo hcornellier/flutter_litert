@@ -18,8 +18,8 @@ import 'support/files_web.dart' if (dart.library.io) 'support/files_io.dart';
 /// flutter_litert's model loading core, end to end on a device or in a
 /// browser: the four modes, the custom loader, the error reasons, the
 /// fallback from one host to the next, the large-model paths of core 3.3
-/// (resuming a cut download, loadFile and importFile), and hosts that
-/// redirect or hide `Content-Range`.
+/// (resuming a cut download, loadFile and importFile), hosts that redirect
+/// or hide `Content-Range`, and the two timeouts.
 ///
 /// The model files are the generated demo files of the `demo_models`
 /// package, served by its local server (see README.md). Before the app is
@@ -71,6 +71,9 @@ Future<Map<String, int>> serverRequests() async {
 }
 
 Future<void> resetServer() => http.get(Uri.parse('$demoModelServer/reset'));
+
+/// Lets go of the requests the server's slowheaders and stall hosts hold.
+Future<void> releaseServer() => http.get(Uri.parse('$demoModelServer/release'));
 
 /// The `Range` header of every file request since the last reset, per path.
 Future<Map<String, List<String>>> serverRanges() async {
@@ -721,6 +724,66 @@ void main() {
       final offline = DemoModels.download(fetcher: _NoNetworkFetcher());
       expectModelBytes(large, await offline.load(large));
     }, skip: !kIsWeb);
+  });
+
+  // The host never answers in time in these tests: it holds each request
+  // until it is told to let go, so the timeouts below only have to be
+  // shorter than a test and longer than a request takes to arrive.
+  group('timeouts', () {
+    modelTest('a host that sends no headers is a timeout', () async {
+      final models = DemoModels.download(
+        hosts: ['$demoModelServer/slowheaders'],
+        attemptsPerHost: 1,
+        headerTimeout: const Duration(seconds: 3),
+        timeout: const Duration(seconds: 30),
+      );
+      try {
+        final error = await modelErrorOf(() => models.load(small));
+        expect(error.reason, ModelErrorReason.timeout);
+        expect(error.attempts, hasLength(1));
+        final attempt = error.attempts.single;
+        expect(attempt.reason, ModelErrorReason.timeout);
+        expect(attempt.uri.toString(), '$demoModelServer/slowheaders/$small');
+        // The wait for the headers, not the 30 seconds between two chunks.
+        expect(attempt.detail, 'No response within 3 s.');
+        expect(await models.isAvailable(small), isFalse);
+      } finally {
+        await releaseServer();
+      }
+    });
+
+    modelTest('a body that stalls is a timeout', () async {
+      final models = DemoModels.download(
+        hosts: ['$demoModelServer/stall'],
+        attemptsPerHost: 1,
+        headerTimeout: const Duration(seconds: 30),
+        timeout: const Duration(seconds: 3),
+      );
+      final path = '/stall/$large';
+      final quarter = sizeOf(large) ~/ 4;
+      try {
+        final error = await modelErrorOf(() => models.load(large));
+        expect(error.reason, ModelErrorReason.timeout);
+        // The first answer stalled after a quarter of the file. The request
+        // for the rest, which uses up no attempt, got headers and no byte.
+        expect(error.attempts, hasLength(2));
+        for (final attempt in error.attempts) {
+          expect(attempt.reason, ModelErrorReason.timeout);
+          expect(attempt.uri.toString(), '$demoModelServer$path');
+          // The silence between two chunks, not the 30 seconds for headers.
+          expect(attempt.detail, 'The download stalled for more than 3 s.');
+        }
+        expect(await serverRanges(), {
+          path: ['-', 'bytes=$quarter-'],
+        });
+        expect(await serverSent(), {path: quarter});
+        expect(await models.isAvailable(large), isFalse);
+      } finally {
+        await releaseServer();
+        // The quarter that arrived must not be continued by a later test.
+        await models.clearCache();
+      }
+    });
   });
 }
 

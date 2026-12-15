@@ -29,6 +29,13 @@
 ///   `Access-Control-Expose-Headers`, as a host that hides `Content-Range`
 ///   from a browser page.
 /// - `/cutalways/<file>`: every request is cut right after its headers.
+/// - `/slowheaders/<file>`: like primary, but the request gets no answer at
+///   all, not even headers, until `/release` or `/reset` (or
+///   [DemoModelServer.holdLimit]).
+/// - `/stall/<file>`: the headers and, on the first request of a file, a
+///   quarter of the body; then silence, with the connection left open until
+///   `/release` or `/reset` (or [DemoModelServer.holdLimit]), when it is
+///   closed.
 /// - `/unpaced/<file>`: like primary, but never slowed down to
 ///   [DemoModelServer.realBytesPerSecond].
 /// - `/requests`: the number of file requests per path, and of preflight
@@ -37,7 +44,10 @@
 ///   none, as JSON.
 /// - `/ifranges`: the same for the `If-Range` header.
 /// - `/sent`: the body bytes sent per path, as JSON.
-/// - `/reset`: forgets the counts and the flaky and cut state.
+/// - `/release`: lets go of every request the slowheaders and stall hosts
+///   hold.
+/// - `/reset`: forgets the counts and the flaky and cut state, and releases
+///   the held requests.
 /// - `/health`: `ok`.
 /// - `/shutdown`: stops the server (how a script ends the one it started).
 ///
@@ -51,6 +61,7 @@
 /// gets the whole file (200), as from a host whose file changed.
 library;
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -101,18 +112,41 @@ class DemoModelServer {
   /// bytes, and how long a cutnow connection waits before its last quarter.
   static const Duration cutDelay = Duration(seconds: 1);
 
+  /// The longest a slowheaders or stall request is held when nothing
+  /// releases it.
+  static const Duration holdLimit = Duration(minutes: 1);
+
   final Map<String, int> _requests = {};
   final Map<String, List<String>> _ranges = {};
   final Map<String, List<String>> _ifRanges = {};
   final Map<String, int> _sent = {};
   final Set<String> _cut = {};
+  final List<Completer<void>> _held = [];
   final Map<int, Uint8List> _synthetic = {};
 
   /// The port the server listens on.
   int get port => _server.port;
 
-  /// Stops the server.
-  Future<void> close() => _server.close(force: true);
+  /// Stops the server, and lets go of the requests it holds.
+  Future<void> close() {
+    _release();
+    return _server.close(force: true);
+  }
+
+  /// Completes on the next [_release], or after [holdLimit].
+  Future<void> _hold() {
+    final held = Completer<void>();
+    _held.add(held);
+    return held.future.timeout(holdLimit, onTimeout: () {});
+  }
+
+  /// Lets every held request go on.
+  void _release() {
+    for (final held in _held) {
+      if (!held.isCompleted) held.complete();
+    }
+    _held.clear();
+  }
 
   Future<void> _handle(HttpRequest request) async {
     var shutDown = false;
@@ -155,7 +189,11 @@ class DemoModelServer {
           case 'sent':
             response.headers.contentType = ContentType.json;
             response.write(jsonEncode(_sent));
+          case 'release':
+            _release();
+            response.write('ok');
           case 'reset':
+            _release();
             _requests.clear();
             _ranges.clear();
             _ifRanges.clear();
@@ -238,6 +276,8 @@ class DemoModelServer {
       'cutnow',
       'noexpose',
       'cutalways',
+      'slowheaders',
+      'stall',
       'unpaced',
     };
     final real = realModel;
@@ -253,6 +293,8 @@ class DemoModelServer {
       response.statusCode = HttpStatus.serviceUnavailable;
       return false;
     }
+    // Nothing of the answer has been sent yet, not even its headers.
+    if (behaviour == 'slowheaders') await _hold();
     final etag = demoModelEtag(name, size, corrupt: behaviour == 'corrupt');
     // A range of another version of the file (an `If-Range` that is not this
     // file's tag) gets the whole file.
@@ -281,6 +323,11 @@ class DemoModelServer {
     if (cutOnce.contains(behaviour) && _cut.add(path)) {
       end = size ~/ 2;
       pauseAt = behaviour == 'cutnow' ? size ~/ 4 : end;
+    }
+    if (behaviour == 'stall') {
+      // A quarter on the first request of a file, no byte on later ones.
+      final quarter = size ~/ 4;
+      end = _cut.add(path) && start < quarter ? quarter : start;
     }
 
     Future<Uint8List> read(int from, int to) async {
@@ -328,7 +375,7 @@ class DemoModelServer {
       return false;
     }
     // A cut: the announced length, part of the body, then the connection
-    // closes.
+    // closes (stall: once it is released).
     final socket = await response.detachSocket(writeHeaders: true);
     try {
       const chunk = 1 << 20;
@@ -349,6 +396,7 @@ class DemoModelServer {
         // after its first quarter only, and what follows may be lost.
         if (at == pauseAt) await Future<void>.delayed(cutDelay);
       }
+      if (behaviour == 'stall') await _hold();
     } finally {
       socket.destroy();
     }

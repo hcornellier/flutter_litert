@@ -671,11 +671,11 @@ jobs:
           failed = {name: result for name, result in results.items()
                     if result != 'success'}
           assert not failed, failed
-          # The 33 tests of the file but the three a browser skips: the one
+          # The 35 tests of the file but the three a browser skips: the one
           # for the files `download_models` chooses by itself (mode A) and
           # the two for file paths (loadFile, importFile), which the native
           # jobs run.
-          assert len(results) == 30, sorted(results)
+          assert len(results) == 32, sorted(results)
           print(f'{len(results)} tests ran in Chrome, all successful')
           EOF
       - name: Cache the real model

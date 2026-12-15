@@ -1,6 +1,7 @@
 @TestOn('vm')
 library;
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -350,6 +351,112 @@ void main() {
       });
       await get('/reset');
       expect(jsonDecode((await get('/ifranges')).body), isEmpty);
+    });
+
+    /// Waits until the server's [counter] (`/requests` or `/sent`) has
+    /// [value] for [path]: the server has got that far.
+    Future<void> serverHas(String counter, String path, int value) async {
+      while ((jsonDecode((await get(counter)).body) as Map)[path] != value) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+    }
+
+    test('slowheaders sends nothing until it is released', () async {
+      const path = '/slowheaders/demo_small.bin';
+      final client = HttpClient();
+      addTearDown(() => client.close(force: true));
+      final request = await client.getUrl(Uri.parse('$origin$path'));
+      var answered = false;
+      final pending = request.close().then((response) {
+        answered = true;
+        return response;
+      });
+      // The server has counted the request, and holds it.
+      await serverHas('/requests', path, 1);
+      expect(answered, isFalse);
+      expect((await get('/release')).body, 'ok');
+      final response = await pending;
+      expect(response.statusCode, 200);
+      final bytes = await response.fold<List<int>>(
+        [],
+        (all, chunk) => all..addAll(chunk),
+      );
+      expect(
+        sha256.convert(bytes).toString(),
+        demoModelManifest.require('demo_small.bin').sha256,
+      );
+    });
+
+    test('reset releases a held request', () async {
+      const path = '/slowheaders/demo_small.bin';
+      final client = HttpClient();
+      addTearDown(() => client.close(force: true));
+      final request = await client.getUrl(Uri.parse('$origin$path'));
+      final pending = request.close();
+      await serverHas('/requests', path, 1);
+      await get('/reset');
+      final response = await pending;
+      expect(response.statusCode, 200);
+      await response.drain<void>();
+    });
+
+    test('stall sends a quarter once, then nothing until released', () async {
+      const name = 'synthetic_100000.bin';
+      const path = '/stall/$name';
+      final client = HttpClient();
+      addTearDown(() => client.close(force: true));
+      Future<HttpClientResponse> open([int start = 0]) async {
+        final request = await client.getUrl(Uri.parse('$origin$path'));
+        if (start > 0) request.headers.set('Range', 'bytes=$start-');
+        return request.close();
+      }
+
+      // The bytes a response delivers, and how it ends.
+      ({List<int> received, Completer<Object?> ended}) follow(
+        HttpClientResponse response,
+      ) {
+        final received = <int>[0];
+        final ended = Completer<Object?>();
+        response.listen(
+          (chunk) => received[0] += chunk.length,
+          onError: (Object error) {
+            if (!ended.isCompleted) ended.complete(error);
+          },
+          onDone: () {
+            if (!ended.isCompleted) ended.complete(null);
+          },
+        );
+        return (received: received, ended: ended);
+      }
+
+      final first = await open();
+      expect(first.statusCode, 200);
+      expect(first.contentLength, 100000);
+      final one = follow(first);
+      await serverHas('/sent', path, 25000);
+      while (one.received[0] < 25000) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect(one.ended.isCompleted, isFalse);
+
+      // A request for the rest gets its headers and no byte.
+      final second = await open(25000);
+      expect(second.statusCode, 206);
+      expect(second.headers.value('content-range'), 'bytes 25000-99999/100000');
+      final two = follow(second);
+      await serverHas('/requests', path, 2);
+      expect(two.ended.isCompleted, isFalse);
+
+      // Released, both connections are closed before the announced length.
+      expect((await get('/release')).body, 'ok');
+      expect(await one.ended.future, isA<HttpException>());
+      expect(await two.ended.future, isA<HttpException>());
+      expect(one.received[0], 25000);
+      expect(two.received[0], 0);
+      expect(jsonDecode((await get('/sent')).body), {path: 25000});
+      expect(jsonDecode((await get('/ranges')).body), {
+        path: ['-', 'bytes=25000-'],
+      });
     });
 
     test('cutalways sends no body', () async {
