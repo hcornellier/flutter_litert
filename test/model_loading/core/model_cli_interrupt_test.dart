@@ -1,12 +1,12 @@
 @TestOn('vm')
 library;
 
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_litert/model_loading_cli.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'child_process.dart';
 import 'model_cli_interrupted.dart';
 
 /// `download_models` when it is interrupted: a second process (the Dart
@@ -14,18 +14,6 @@ import 'model_cli_interrupted.dart';
 /// a download and gets a signal.
 void main() {
   final sep = Platform.pathSeparator;
-
-  /// The `dart` of the Flutter SDK whose `flutter_tester` runs this test.
-  String? findDart() {
-    final name = Platform.isWindows ? 'dart.exe' : 'dart';
-    var folder = File(Platform.resolvedExecutable).parent;
-    while (folder.parent.path != folder.path) {
-      final dart = File('${folder.path}${sep}dart-sdk${sep}bin$sep$name');
-      if (dart.existsSync()) return dart.path;
-      folder = folder.parent;
-    }
-    return null;
-  }
 
   late Directory app;
   late Directory models;
@@ -42,37 +30,19 @@ void main() {
       if (entity.path.endsWith('.part')) entity.path.split(sep).last,
   ];
 
-  /// Starts the command and waits until its download has stalled. Returns
-  /// the process started and the id the command has for itself (where
-  /// `dart` starts the VM as a child process, they are not the same).
-  Future<(Process, int)?> startStalled() async {
-    final dart = findDart();
-    if (dart == null) {
-      markTestSkipped('No dart-sdk above ${Platform.resolvedExecutable}.');
-      return null;
-    }
-    final process = await Process.start(dart, [
-      'test${sep}model_loading${sep}core${sep}model_cli_interrupted.dart',
+  /// Starts the command and waits until its download has stalled.
+  Future<ChildProcess?> startStalled() async {
+    final child = await ChildProcess.start('model_cli_interrupted.dart', [
       app.path,
     ]);
-    addTearDown(process.kill);
-    final errors = StringBuffer();
-    process.stderr.transform(utf8.decoder).listen(errors.write);
-    final said = await process.stdout
-        .transform(utf8.decoder)
-        .transform(const LineSplitter())
-        .firstWhere(
-          (line) => line.startsWith('stalled '),
-          orElse: () => 'ended',
-        )
-        .timeout(const Duration(seconds: 90), onTimeout: () => 'nothing');
-    expect(said, startsWith('stalled '), reason: '$errors');
-    final commandPid = int.parse(said.split(' ').last);
-    addTearDown(() => Process.killPid(commandPid, ProcessSignal.sigkill));
+    if (child == null) return null;
+    final said = await child.firstLine('stalled ');
+    expect(said, startsWith('stalled '), reason: child.errors);
+    expect(child.pid, isNotNull, reason: said);
     expect(parts(), [
-      matches(RegExp('^a\\.bin\\.$commandPid\\.[0-9a-f]{1,8}\\.part\$')),
+      matches(RegExp('^a\\.bin\\.${child.pid}\\.[0-9a-f]{1,8}\\.part\$')),
     ]);
-    return (process, commandPid);
+    return child;
   }
 
   for (final (signal, code) in [
@@ -86,11 +56,10 @@ void main() {
           markTestSkipped('A test cannot send $signal to a process there.');
           return;
         }
-        final started = await startStalled();
-        if (started == null) return;
-        final (process, commandPid) = started;
-        Process.killPid(commandPid, signal);
-        expect(await process.exitCode, code);
+        final child = await startStalled();
+        if (child == null) return;
+        child.kill(signal);
+        expect(await child.exitCode, code);
         expect(models.listSync(), isEmpty);
       },
       timeout: const Timeout(Duration(minutes: 3)),
@@ -99,9 +68,8 @@ void main() {
 
   test('a .part file another running command is writing is not swept; one a '
       'killed command left is', () async {
-    final started = await startStalled();
-    if (started == null) return;
-    final (process, commandPid) = started;
+    final child = await startStalled();
+    if (child == null) return;
     final live = parts().single;
     final out = StringBuffer();
     Future<int> run() => runModelCli(
@@ -121,8 +89,8 @@ void main() {
     );
 
     // Killed outright: nothing cleans up, and the next run sweeps.
-    Process.killPid(commandPid, ProcessSignal.sigkill);
-    await process.exitCode;
+    child.kill();
+    await child.exitCode;
     expect(parts(), [live]);
     expect(await run(), cliExitOk, reason: '$out');
     expect(parts(), isEmpty);

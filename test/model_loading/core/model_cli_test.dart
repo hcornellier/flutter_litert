@@ -825,5 +825,36 @@ void main() {
         '    - assets/pkg_a/models/\r\n',
       );
     });
+
+    test('keeps mixed LF and CRLF line endings per line', () {
+      expect(
+        addPubspecAsset('name: app\r\nflutter:\n  assets:\n    - a/\n', entry),
+        'name: app\r\nflutter:\n  assets:\n    - a/\n'
+        '    - assets/pkg_a/models/\n',
+      );
+      expect(
+        addPubspecAsset(
+          'name: app\nflutter:\r\n  assets:\r\n    - a/\r\n',
+          entry,
+        ),
+        'name: app\nflutter:\r\n  assets:\r\n    - a/\r\n'
+        '    - assets/pkg_a/models/\r\n',
+      );
+    });
+
+    test('handles a UTF-8 byte order mark before a first-line flutter key', () {
+      expect(
+        addPubspecAsset('\uFEFFflutter:\n  assets:\n    - a/\n', entry),
+        '\uFEFFflutter:\n  assets:\n    - a/\n    - assets/pkg_a/models/\n',
+      );
+      expect(
+        addPubspecAsset(
+          '\uFEFFflutter:\n  uses-material-design: true\n',
+          entry,
+        ),
+        '\uFEFFflutter:\n  assets:\n    - assets/pkg_a/models/\n'
+        '  uses-material-design: true\n',
+      );
+    });
   });
 }

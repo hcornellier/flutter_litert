@@ -4,6 +4,7 @@
 library;
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
@@ -31,11 +32,15 @@ const int cliExitUsage = 64;
 /// folder). [fetcher] performs every HTTP GET (default:
 /// [ModelFetcher.platform], `dart:io`). Returns the exit code.
 ///
-/// Each file downloads into a `.part` file next to its place. When the
-/// process is interrupted (Ctrl-C; SIGTERM except on Windows), the `.part`
-/// files being written are deleted and the process exits with 130 (143 for
-/// SIGTERM). The ones a killed run left behind are deleted at the start of
-/// the next run that writes to that folder.
+/// Each file downloads into a `.part` file next to its place. While the
+/// files download, this function listens for SIGINT (Ctrl-C) and, except on
+/// Windows, SIGTERM. On either it deletes the `.part` files being written
+/// and ends the process itself, by calling `exit` with 130 (143 for
+/// SIGTERM): it then does not return, and nothing after it in the caller
+/// runs. The listeners are removed before it returns or throws, so nothing
+/// of it is left in a process that goes on. The `.part` files a killed run
+/// left behind are deleted at the start of the next run that writes to that
+/// folder.
 Future<int> runModelCli(
   List<String> arguments,
   ModelManifest manifest, {
@@ -355,10 +360,20 @@ void _ensurePubspecAsset(
       ..writeln('    - $entry');
     return;
   }
-  final original = file.readAsStringSync();
+  // As bytes: a byte order mark at the start is kept as it is (the decoder
+  // would drop it).
+  final bytes = file.readAsBytesSync();
+  final marked =
+      bytes.length >= 3 &&
+      bytes[0] == 0xEF &&
+      bytes[1] == 0xBB &&
+      bytes[2] == 0xBF;
   final String? edited;
   try {
-    edited = addPubspecAsset(original, entry);
+    edited = addPubspecAsset(
+      utf8.decode(marked ? bytes.sublist(3) : bytes),
+      entry,
+    );
   } on FormatException catch (e) {
     err
       ..writeln('Warning: pubspec.yaml was not changed: ${e.message}')
@@ -374,7 +389,10 @@ void _ensurePubspecAsset(
     return;
   }
   try {
-    file.writeAsStringSync(edited);
+    file.writeAsBytesSync([
+      if (marked) ...bytes.take(3),
+      ...utf8.encode(edited),
+    ]);
     out.writeln('Added `- $entry` to flutter: assets: in pubspec.yaml.');
   } on FileSystemException catch (e) {
     err.writeln(
@@ -385,7 +403,9 @@ void _ensurePubspecAsset(
 }
 
 /// [pubspec] with `- <entry>` added under `flutter:` `assets:`, or null when
-/// the entry is already there. Keeps every other line as it is.
+/// the entry is already there. Keeps every other line as it is, with its
+/// own line ending (a file may mix `\n` and `\r\n`); an added line ends as
+/// the line it follows. A byte order mark at the start stays there.
 ///
 /// Only the block style is edited: a top-level `flutter:` alone on its line
 /// (or none, which adds the section at the end) and under it `assets:`
@@ -397,8 +417,45 @@ void _ensurePubspecAsset(
 /// changed. A one-line `assets: [...]` that already lists the entry returns
 /// null like any other.
 String? addPubspecAsset(String pubspec, String entry) {
-  final newline = pubspec.contains('\r\n') ? '\r\n' : '\n';
-  final lines = pubspec.split(RegExp(r'\r?\n'));
+  // Not part of the first line: it would count as its indentation.
+  final mark = pubspec.startsWith('\uFEFF') ? '\uFEFF' : '';
+  final text = pubspec.substring(mark.length);
+  // Every line, and how it ends (the last one with nothing).
+  final lines = <String>[];
+  final endings = <String>[];
+  var at = 0;
+  for (final ending in RegExp(r'\r?\n').allMatches(text)) {
+    lines.add(text.substring(at, ending.start));
+    endings.add(ending.group(0)!);
+    at = ending.end;
+  }
+  lines.add(text.substring(at));
+  endings.add('');
+  // For a line added where no line ends: as the first line does.
+  final newline = endings.first.isEmpty ? '\n' : endings.first;
+
+  /// The file with [added] after line [index], each ending as that line
+  /// does. A last line without a line break gets one, and the last added
+  /// line then has none.
+  String insertedAfter(int index, List<String> added) {
+    final ending = endings[index].isEmpty ? newline : endings[index];
+    final buffer = StringBuffer(mark);
+    for (var i = 0; i < lines.length; i++) {
+      buffer.write(lines[i]);
+      if (i != index) {
+        buffer.write(endings[i]);
+        continue;
+      }
+      for (final line in added) {
+        buffer
+          ..write(ending)
+          ..write(line);
+      }
+      buffer.write(endings[i]);
+    }
+    return buffer.toString();
+  }
+
   final wanted = entry.replaceFirst(RegExp(r'/+$'), '');
 
   int indentOf(String line) => line.length - line.trimLeft().length;
@@ -423,18 +480,26 @@ String? addPubspecAsset(String pubspec, String entry) {
       if (indentOf(lines[i]) == 0 && key('flutter').hasMatch(lines[i])) i,
   ];
   if (flutterKeys.isEmpty) {
-    final body = [...lines];
-    while (body.isNotEmpty && body.last.trim().isEmpty) {
-      body.removeLast();
+    // After the last line that is not blank; the blank ones after it go.
+    var last = lines.length - 1;
+    while (last >= 0 && lines[last].trim().isEmpty) {
+      last--;
     }
-    return [
-      ...body,
-      '',
-      'flutter:',
-      '  assets:',
-      '    - $entry',
-      '',
-    ].join(newline);
+    final buffer = StringBuffer(mark);
+    for (var i = 0; i <= last; i++) {
+      buffer
+        ..write(lines[i])
+        ..write(i < last || endings[i].isNotEmpty ? endings[i] : newline);
+    }
+    final ending = last >= 0 && endings[last].isNotEmpty
+        ? endings[last]
+        : newline;
+    for (final line in ['', 'flutter:', '  assets:', '    - $entry']) {
+      buffer
+        ..write(line)
+        ..write(ending);
+    }
+    return buffer.toString();
   }
   final flutterIndex = flutterKeys.first;
   if (flutterKeys.length > 1) {
@@ -468,8 +533,7 @@ String? addPubspecAsset(String pubspec, String entry) {
   ];
   if (assetsKeys.isEmpty) {
     final pad = ' ' * childIndent;
-    final insert = ['${pad}assets:', '$pad  - $entry'];
-    return ([...lines]..insertAll(flutterIndex + 1, insert)).join(newline);
+    return insertedAfter(flutterIndex, ['${pad}assets:', '$pad  - $entry']);
   }
   final assetsIndex = assetsKeys.first;
   if (assetsKeys.length > 1) {
@@ -518,7 +582,7 @@ String? addPubspecAsset(String pubspec, String entry) {
     }
   }
   final pad = ' ' * (itemIndent ?? childIndent + 2);
-  return ([...lines]..insert(lastItem + 1, '$pad- $entry')).join(newline);
+  return insertedAfter(lastItem, ['$pad- $entry']);
 }
 
 final Random _random = Random();
@@ -545,17 +609,35 @@ Future<int> _downloadAtomically(
   List<ModelSource> sources,
   File target,
 ) async {
-  final suffix = _random.nextInt(1 << 32).toRadixString(16);
-  final part = File('${target.path}.$pid.$suffix.part');
-  final raf = await part.open(mode: FileMode.write);
-  _writing[part.path] = raf;
-  final sink = _CliFileSink(raf);
-  try {
+  late File part;
+  late RandomAccessFile raf;
+  for (var attempt = 1; ; attempt++) {
+    final suffix = _random.nextInt(1 << 32).toRadixString(16);
+    part = File('${target.path}.$pid.$suffix.part');
+    raf = await part.open(mode: FileMode.write);
+    _writing[part.path] = raf;
+    var locked = false;
     try {
       await raf.lock(FileLock.exclusive, _partLockAt, _partLockAt + 1);
+      locked = true;
     } on FileSystemException {
-      // No locks on this file system: the download goes on without.
+      // Locked by a sweep (below), or no locks on this file system.
     }
+    // The file exists a moment before it is locked. A run that started at
+    // that moment may have swept it: it then has the lock, or has deleted
+    // the file already. Such a part is given up for a new one. After three
+    // tries the file system has no locks, and the download goes on without.
+    if ((locked && await part.exists()) || attempt == 3) break;
+    _writing.remove(part.path);
+    await raf.close();
+    try {
+      await part.delete();
+    } on FileSystemException {
+      // Deleted by the sweep.
+    }
+  }
+  final sink = _CliFileSink(raf);
+  try {
     await downloader.fetchInto(entry, sources, sink);
     await sink.close();
     await part.rename(target.path);
@@ -785,6 +867,14 @@ String _outHelp(ModelManifest manifest) {
 /// and, on Windows, `\` for `/` (a manifest folder is written with `/`), so
 /// that every path this command compares or prints is in one form. Links
 /// are not resolved.
+///
+/// On Windows this is for paths written with a drive (`C:\app`, `c:/App`)
+/// or as a share (`\\server\share\app`). A path that starts with one
+/// separator (no drive), `C:app` (relative to that drive's current folder,
+/// read here as `C:\app`) and a `\\?\` path are not given their full form,
+/// so [_below] may take such an `--out` inside the app for one outside it;
+/// the command then prints its note about a folder outside the app and
+/// leaves pubspec.yaml alone.
 String _absolute(String base, String path) {
   final windows = Platform.isWindows;
   final separator = Platform.pathSeparator;
