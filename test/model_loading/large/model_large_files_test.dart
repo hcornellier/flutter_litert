@@ -247,33 +247,42 @@ void main() {
 
     test('resumes are bounded: a cut is httpError, not offline', () async {
       const size = 4 << 20;
-      final mode = 'dropevery${size ~/ 40}';
+      const step = size ~/ 40;
+      final mode = 'dropevery$step';
       final models = BigModels.download(
         size,
         hosts: [server.host(mode, size)],
         cacheDirectory: cacheDirectory,
         attemptsPerHost: 1,
       );
-      await expectLater(
-        models.loadFile(bigName),
-        failsWith(
-          ModelErrorReason.httpError,
-          message: 'the connection was cut before the file was complete',
-        ),
-      );
-      // 20 resumes for free, then the one attempt is used up. What arrived
-      // stays in the resumable part, for the next try to continue.
-      expect(server.requests, hasLength(21));
-      expect(folder().where((f) => f.endsWith('.part')), [
-        matches(RegExp(r'^big\.bin\.[0-9a-f]{16}\.part$')),
-      ]);
       try {
         await models.loadFile(bigName);
+        fail('expected httpError');
       } on BigModelException catch (e) {
+        expect(e.reason, ModelErrorReason.httpError);
+        expect(
+          e.message,
+          contains('the connection was cut before the file was complete'),
+        );
+        // 20 resumes for free, then the one attempt is used up.
+        expect(e.attempts, hasLength(21));
         expect(e.attempts.every(isConnectionCut), isTrue);
         expect(e.attempts.last.statusCode, isNull);
         expect(e.attempts.last.detail, contains('The connection was cut'));
       }
+      expect(server.requests, hasLength(21));
+      // What arrived stays in the resumable part.
+      final parts = folder().where((f) => f.endsWith('.part')).toList();
+      expect(parts, [matches(RegExp(r'^big\.bin\.[0-9a-f]{16}\.part$'))]);
+      expect(File(sep(cacheDirectory, parts.single)).lengthSync(), 21 * step);
+      // The next try continues it, with 20 free resumes of its own: the
+      // 20 requests the rest of the file needs.
+      final path = await models.loadFile(bigName);
+      expect(await File(path).readAsBytes(), syntheticBytes(0, size));
+      expect(server.requests, hasLength(41));
+      expect(server.requests[21], endsWith(' bytes=${21 * step}-'));
+      expect(sent(mode, size), size);
+      expect(folder().where((f) => f.contains('.part')), isEmpty);
     });
 
     test('a server that ignores Range restarts the file (200)', () async {
