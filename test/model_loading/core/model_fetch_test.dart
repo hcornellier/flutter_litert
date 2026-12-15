@@ -21,11 +21,13 @@ void main() {
     ModelFetcher fetcher, {
     int attemptsPerHost = 3,
     Duration? headerTimeout,
+    Duration timeout = const Duration(seconds: 30),
   }) => ModelDownloader(
     fetcher: fetcher,
     attemptsPerHost: attemptsPerHost,
     retryDelay: hour,
-    headerTimeout: headerTimeout,
+    headerTimeout: headerTimeout ?? const Duration(seconds: 30),
+    timeout: timeout,
   );
 
   /// Runs [fetch], which must fail, and returns the failure with the retry
@@ -341,6 +343,79 @@ void main() {
         expect(sink.length, 1000);
       });
     }
+  });
+
+  group('a body that fails once every byte is here', () {
+    // No announced length: the body ends when the host closes.
+    ModelFetchResponse thenBreaks(List<int> all, {int from = 0}) =>
+        ModelFetchResponse(
+          statusCode: from > 0 ? 206 : 200,
+          rangeStart: from > 0 ? from : null,
+          body: Stream.fromFutures([
+            Future.value(all.sublist(from)),
+            Future.error(const FakeNetworkException('reset', null)),
+          ]),
+        );
+
+    test('a break after the last byte: the SHA-256 decides, done', () async {
+      final fetcher = ScriptedFetcher((uri, start) => thenBreaks(bytes));
+      final sink = MemoryModelSink();
+      final waits = await retryWaitsOf(
+        () =>
+            downloader(fetcher, attemptsPerHost: 1).fetchInto(file, [a], sink),
+      );
+      // Not asked for bytes past the end.
+      expect(fetcher.requests, ['a.example 0']);
+      expect(waits, isEmpty);
+      expect(sink.takeBytes(), bytes);
+    });
+
+    test('a break after the last byte of a resume', () async {
+      final fetcher = ScriptedFetcher(
+        (uri, start) => start == 0
+            ? cutBody(bytes, 0, 1000)
+            : thenBreaks(bytes, from: start),
+      );
+      final sink = MemoryModelSink();
+      await retryWaitsOf(
+        () =>
+            downloader(fetcher, attemptsPerHost: 1).fetchInto(file, [a], sink),
+      );
+      expect(fetcher.requests, ['a.example 0', 'a.example 1000']);
+      expect(sink.takeBytes(), bytes);
+    });
+
+    test('a body that stays open after the last byte', () async {
+      final body = TrackedBody(chunks: [bytes]);
+      final fetcher = ScriptedFetcher((uri, start) => body.response(200));
+      final sink = MemoryModelSink();
+      await retryWaitsOf(
+        () => downloader(
+          fetcher,
+          attemptsPerHost: 1,
+          timeout: const Duration(milliseconds: 20),
+        ).fetchInto(file, [a], sink),
+      );
+      expect(fetcher.requests, ['a.example 0']);
+      expect(body.cancelled, isTrue);
+      expect(sink.takeBytes(), bytes);
+    });
+
+    test('wrong bytes and a break: a checksum mismatch, from zero', () async {
+      final wrong = Uint8List.fromList(bytes)..[100] ^= 0xff;
+      final fetcher = ScriptedFetcher((uri, start) => thenBreaks(wrong));
+      final sink = MemoryModelSink();
+      final (failure, waits) = await failureOf(
+        () => downloader(fetcher).fetchInto(file, [a], sink),
+      );
+      expect(fetcher.requests, ['a.example 0', 'a.example 0', 'a.example 0']);
+      expect(waits, [hour, hour * 2]);
+      expect(failure.reason, ModelErrorReason.checksumMismatch);
+      expect(failure.attempts.map((a) => a.reason).toSet(), {
+        ModelErrorReason.checksumMismatch,
+      });
+      expect(sink.length, 0);
+    });
   });
 
   group('an answer nobody reads is ended', () {

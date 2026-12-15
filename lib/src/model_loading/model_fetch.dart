@@ -191,6 +191,10 @@ class ModelDownloader {
   /// On success [sink] holds exactly the verified file. Throws a
   /// [ModelFetchFailure] as [fetch] does; [sink] then holds an unverified
   /// prefix, or nothing.
+  ///
+  /// A body that stalls or breaks once [sink] holds every byte of the file
+  /// is not asked for again: the SHA-256 check decides, as for a body that
+  /// ended.
   Future<void> fetchInto(
     ModelFile file,
     List<ModelSource> sources,
@@ -501,14 +505,22 @@ class ModelDownloader {
         ),
       );
     } on TimeoutException {
-      throw _Failed(
-        failure(
-          ModelErrorReason.timeout,
-          'The download stalled for more than ${_seconds(timeout)}.',
-        ),
-      );
+      // With every byte of the file here there is nothing left to ask for:
+      // the SHA-256 check in the caller decides.
+      if (sink.length < size) {
+        throw _Failed(
+          failure(
+            ModelErrorReason.timeout,
+            'The download stalled for more than ${_seconds(timeout)}.',
+          ),
+        );
+      }
     } on Exception catch (e) {
-      throw _Failed(_cut(failure, sink.length, size, start, '$e'));
+      // The same when the connection breaks after the last byte (a body
+      // that ends when the host closes, closed with an error).
+      if (sink.length < size) {
+        throw _Failed(_cut(failure, sink.length, size, start, '$e'));
+      }
     }
     final declared = response.contentLength;
     if (sink.length < size &&

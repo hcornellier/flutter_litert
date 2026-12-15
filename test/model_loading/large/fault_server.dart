@@ -75,6 +75,9 @@ class FaultServer {
   /// - `slow<bps>`: the file at bps bytes per second.
   /// - `redirectloop`: a 302 to the same URL.
   /// - `redirectchain`: a 302 to the same path with a new query, for ever.
+  /// - `noend`: the whole file as a chunked body whose last, empty chunk
+  ///   never comes: the connection closes instead, so the client has every
+  ///   byte and then an error.
   Future<void> handle(HttpRequest request) async {
     final r = request.response;
     final segments = request.uri.pathSegments;
@@ -138,7 +141,8 @@ class FaultServer {
       final shown = mode == 'badrange' ? 0 : start;
       r.headers.set('Content-Range', 'bytes $shown-${size - 1}/$size');
     }
-    r.contentLength = end - start;
+    final chunked = mode == 'noend';
+    if (!chunked) r.contentLength = end - start;
     r.bufferOutput = false;
 
     int? cutAt;
@@ -173,7 +177,14 @@ class FaultServer {
           stop = size ~/ 10;
         }
         if (stop > at) {
-          socket.add(syntheticBytes(at, stop));
+          final data = syntheticBytes(at, stop);
+          if (chunked) {
+            socket.add('${data.length.toRadixString(16)}\r\n'.codeUnits);
+            socket.add(data);
+            socket.add('\r\n'.codeUnits);
+          } else {
+            socket.add(data);
+          }
           await socket.flush();
           bytesSent[key] = (bytesSent[key] ?? 0) + (stop - at);
           at = stop;

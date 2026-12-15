@@ -349,6 +349,25 @@ void main() {
       });
     }
 
+    test(
+      'a body that breaks after its last byte is not asked for again',
+      () async {
+        const size = 1 << 20;
+        final models = BigModels.download(
+          size,
+          hosts: [server.host('noend', size)],
+          cacheDirectory: cacheDirectory,
+          attemptsPerHost: 1,
+        );
+        // Every byte, then "Connection closed while receiving data": the
+        // SHA-256 decides, not a request for bytes past the end.
+        final path = await models.loadFile(bigName);
+        expect(await File(path).readAsBytes(), syntheticBytes(0, size));
+        expect(server.requests, ['noend/$size/$bigName -']);
+        expect(sent('noend', size), size);
+      },
+    );
+
     test('the CLI downloader resumes too (1.0x)', () async {
       const size = 2 << 20;
       final file = bigManifest(size).require(bigName);
