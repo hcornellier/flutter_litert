@@ -53,9 +53,14 @@ enum CameraFrameDecodeOrder {
   /// Resize/crop/rotate first, then convert to BGR/RGB/etc.
   resizeRotateThenColorConvert,
 
-  /// Convert colour first, then resize/crop/rotate. When
-  /// [CameraFrameDecodePlan.hasStridePadding] is true, crop the converted
-  /// image to the visible size before resizing or rotating.
+  /// Convert colour first, then resize/crop/rotate. The converted image has
+  /// the packed size: [CameraFrameDecodePlan.sourceLayout]'s `cols` wide and
+  /// `rows * 2 ~/ 3` high. When that is larger than
+  /// [CameraFrameDecodePlan.visibleWidth] x
+  /// [CameraFrameDecodePlan.visibleHeight] (a YUV frame of odd width or
+  /// height), crop the converted image to its top-left visible size before
+  /// resizing or rotating. Never crop the source buffer of this order: it is
+  /// a single-channel YUV layout, not an image.
   colorConvertThenResizeRotate,
 }
 
@@ -76,10 +81,16 @@ class CameraFrameDecodePlan {
   /// adds to an odd-height frame.
   final int visibleHeight;
 
-  /// Whether the decoded source is larger than [visibleWidth] x
-  /// [visibleHeight]: BGRA/RGBA row-stride columns, or the column and row
-  /// `packYuv420` adds to an odd-sized YUV frame. When true, crop to
-  /// [visibleWidth] x [visibleHeight] at the step [order] describes.
+  /// Whether the source buffer of a BGRA/RGBA frame is larger than
+  /// [visibleWidth] x [visibleHeight]: row-stride columns beyond the visible
+  /// width, or rows below the visible height. When true, crop the source
+  /// image to the visible size.
+  ///
+  /// Always false for YUV, as before 4.5.0, because a YUV source buffer must
+  /// not be cropped before colour conversion. A YUV frame of odd width or
+  /// height is padded all the same: compare [visibleWidth] and
+  /// [visibleHeight] with the converted image's size, as
+  /// [CameraFrameDecodeOrder.colorConvertThenResizeRotate] describes.
   final bool hasStridePadding;
 
   /// Colour conversion required by the source bytes.
@@ -175,6 +186,12 @@ class CameraFrame {
   /// Image backends should allocate their source buffer from
   /// [CameraFrameDecodePlan.sourceLayout] and use
   /// [PackedImageLayout.copyTo] instead of list-element reconstruction APIs.
+  ///
+  /// The plan's `visibleWidth` and `visibleHeight` are this frame's
+  /// [visibleWidth] and [visibleHeight]. For a YUV frame of odd width or
+  /// height they are smaller than the converted image, which has the packed
+  /// size [width] x [height]: crop the converted image to them. The plan's
+  /// `hasStridePadding` stays false for every YUV frame.
   CameraFrameDecodePlan decodePlan() {
     switch (conversion) {
       case CameraFrameConversion.bgra2bgr:
@@ -215,7 +232,7 @@ class CameraFrame {
           ),
           visibleWidth: visibleWidth,
           visibleHeight: visibleHeight,
-          hasStridePadding: width != visibleWidth || height != visibleHeight,
+          hasStridePadding: false,
           conversion: conversion,
           rotation: rotation,
           order: CameraFrameDecodeOrder.colorConvertThenResizeRotate,

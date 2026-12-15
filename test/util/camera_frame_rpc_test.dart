@@ -70,7 +70,9 @@ void main() {
     expect(rebuilt.height, 4);
     expect(rebuilt.visibleWidth, 5);
     expect(rebuilt.visibleHeight, 3);
-    expect(rebuilt.decodePlan().hasStridePadding, isTrue);
+    expect(rebuilt.decodePlan().visibleWidth, 5);
+    expect(rebuilt.decodePlan().visibleHeight, 3);
+    expect(rebuilt.decodePlan().hasStridePadding, isFalse);
   });
 
   test('a message without visible size defaults to width and height', () {

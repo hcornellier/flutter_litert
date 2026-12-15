@@ -427,11 +427,8 @@ void main() {
       final plan = got.decodePlan();
       expect(plan.visibleWidth, frame.width, reason: reason);
       expect(plan.visibleHeight, frame.height, reason: reason);
-      expect(
-        plan.hasStridePadding,
-        frame.width.isOdd || frame.height.isOdd,
-        reason: reason,
-      );
+      // Never set for YUV: the visible size says whether to crop.
+      expect(plan.hasStridePadding, isFalse, reason: reason);
     }
 
     test('camera_desktop 2.1 macOS NV12 (420v, padded rows)', () {

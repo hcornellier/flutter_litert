@@ -3,6 +3,8 @@ import 'dart:typed_data';
 import 'package:flutter_litert/flutter_litert.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'yuv_frames.dart';
+
 void main() {
   group('PackedImageLayout', () {
     test('copyTo validates source and destination byte length', () {
@@ -119,12 +121,15 @@ void main() {
         expect(plan.sourceLayout.byteLength, frame.bytes.length);
         expect(plan.visibleWidth, 5);
         expect(plan.visibleHeight, 3);
-        expect(plan.hasStridePadding, isTrue);
+        // As in 4.4.0, never set for YUV: the visible size carries the
+        // signal, and the source buffer must not be cropped.
+        expect(plan.hasStridePadding, isFalse);
         expect(plan.order, CameraFrameDecodeOrder.colorConvertThenResizeRotate);
       },
     );
 
-    test('YUV padded in one dimension only reports stride padding', () {
+    test('YUV padded in one dimension only reports the smaller visible size '
+        'and no stride padding', () {
       for (final (vw, vh) in [(5, 4), (6, 3)]) {
         final plan = CameraFrame(
           bytes: Uint8List(6 * 4 * 3 ~/ 2),
@@ -138,7 +143,48 @@ void main() {
 
         expect(plan.visibleWidth, vw);
         expect(plan.visibleHeight, vh);
-        expect(plan.hasStridePadding, isTrue, reason: '${vw}x$vh');
+        expect(plan.hasStridePadding, isFalse, reason: '${vw}x$vh');
+      }
+    });
+
+    test('an odd YUV frame is found from the visible size, in every layout, '
+        'and never flags its source for cropping', () {
+      for (final layout in YuvLayout.values) {
+        for (final (w, h) in [(5, 3), (5, 4), (4, 3), (4, 4)]) {
+          final yuv = YuvTestFrame(layout: layout, width: w, height: h);
+          final frame = prepareCameraFrame(
+            width: w,
+            height: h,
+            planes: yuv.planes,
+          )!;
+          final plan = frame.decodePlan();
+          final reason = '${layout.name} ${w}x$h';
+
+          // A consumer written against 4.4.0 crops the source image when
+          // this flag is set. Cropping a YUV source would cut its chroma
+          // rows off before colour conversion.
+          expect(plan.hasStridePadding, isFalse, reason: reason);
+          expect(
+            plan.order,
+            CameraFrameDecodeOrder.colorConvertThenResizeRotate,
+            reason: reason,
+          );
+
+          // The converted image has the packed size; the visible size says
+          // whether, and to what, to crop it.
+          final int convertedWidth = plan.sourceLayout.cols;
+          final int convertedHeight = plan.sourceLayout.rows * 2 ~/ 3;
+          expect(convertedWidth, frame.width, reason: reason);
+          expect(convertedHeight, frame.height, reason: reason);
+          expect(plan.visibleWidth, w, reason: reason);
+          expect(plan.visibleHeight, h, reason: reason);
+          expect(
+            plan.visibleWidth != convertedWidth ||
+                plan.visibleHeight != convertedHeight,
+            w.isOdd || h.isOdd,
+            reason: reason,
+          );
+        }
       }
     });
 
