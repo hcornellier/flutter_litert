@@ -188,6 +188,13 @@ jobs:
         timeout-minutes: 15
         working-directory: ${{ env.HOST }}
         run: bash tool/with_demo_server.sh bash tool/check_download_models.sh
+      # Which runs tool/ios_integration_test.sh tries again, against sample
+      # logs: only a launch that failed before any test started.
+      - name: iOS test script retry rules
+        if: runner.os == 'Linux'
+        timeout-minutes: 5
+        working-directory: ${{ env.HOST }}
+        run: bash tool/check_ios_integration_test.sh
 
   unit-macos:
     name: unit macos-26 (${{ matrix.rep }})
@@ -501,9 +508,10 @@ jobs:
           open -a Simulator --args -CurrentDeviceUDID "$UDID" || true
           echo "SIMULATOR_UDID=$UDID" >> "$GITHUB_ENV"
       # tool/ios_integration_test.sh tries a launch or connection failure
-      # before any test ran again on a fresh simulator; a test that fails
-      # ends the job at once, so a flaky test is never hidden by a second
-      # attempt.
+      # before any test started again on a fresh simulator. Once a test has
+      # started, a failed test, a crash, a lost connection or a timeout ends
+      # the job at once, so neither a flaky test nor a crash is hidden by a
+      # second attempt (the unit job checks these rules against sample logs).
       - name: Model loading integration test
         timeout-minutes: 90
         working-directory: ${{ env.HOST }}
