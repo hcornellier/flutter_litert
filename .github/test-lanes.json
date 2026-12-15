@@ -141,7 +141,10 @@
         "test/model_loading/core/model_provider_test.dart",
         "test/model_loading/core/model_sha256_test.dart",
         "test/model_loading/core/model_usage_scanner_test.dart",
+        "test/model_loading/core/model_windows_version_test.dart",
+        "test/model_loading/large/model_hidden_content_range_test.dart",
         "test/model_loading/large/model_large_files_test.dart",
+        "test/model_loading/large/model_redirect_test.dart",
         "test/model_loading/large/model_resume_test.dart"
       ],
       "test_on": ["vm", "dart-vm", "windows"],
@@ -180,7 +183,8 @@
         "test/model_loading/core/model_provider_test.dart",
         "test/model_loading/core/model_sha256_test.dart",
         "test/model_loading/core/model_usage_scanner_test.dart",
-        "test/model_loading/large/model_cache_web_chunked_test.dart"
+        "test/model_loading/large/model_cache_web_chunked_test.dart",
+        "test/model_loading/large/model_hidden_content_range_test.dart"
       ],
       "test_on": ["browser", "chrome", "js", "blink"],
       "batch": true,
