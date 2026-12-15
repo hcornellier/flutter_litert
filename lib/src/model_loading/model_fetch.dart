@@ -252,7 +252,11 @@ class ModelDownloader {
         } on _Failed catch (failed) {
           attempts.add(failed.attempt);
           if (!failed.retryable) break;
+          // A resume is free only when this attempt added bytes of this
+          // source. A source that is still stale sent none: the bytes in
+          // the sink are another source's, and count for nothing here.
           if (fetcher is ModelRangeFetcher &&
+              !state.stale &&
               sink.length > before &&
               resumes < maxResumesPerHost) {
             resumes++;

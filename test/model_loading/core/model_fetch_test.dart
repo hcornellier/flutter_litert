@@ -1,0 +1,262 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter_litert/model_loading.dart';
+import 'package:flutter_litert/src/model_loading/model_fetch.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import 'test_manifest.dart';
+
+/// The downloader's accounting: which failures use up an attempt, how long
+/// it waits, what it asks a host for next and how it names what went wrong.
+/// Pure Dart with a scripted fetcher; runs on the VM and in Chrome.
+void main() {
+  final file = testManifest.require('a.tflite');
+  final bytes = testFiles['a.tflite']!;
+  final a = ModelSource('A', Uri.parse('https://a.example/a.tflite'));
+  final b = ModelSource('B', Uri.parse('https://b.example/a.tflite'));
+  const hour = Duration(hours: 1);
+
+  ModelDownloader downloader(
+    ModelFetcher fetcher, {
+    int attemptsPerHost = 3,
+    Duration? headerTimeout,
+  }) => ModelDownloader(
+    fetcher: fetcher,
+    attemptsPerHost: attemptsPerHost,
+    retryDelay: hour,
+    headerTimeout: headerTimeout,
+  );
+
+  /// Runs [fetch], which must fail, and returns the failure with the retry
+  /// waits it asked for.
+  Future<(ModelFetchFailure, List<Duration>)> failureOf(
+    Future<void> Function() fetch,
+  ) async {
+    late ModelFetchFailure failure;
+    final waits = await retryWaitsOf(() async {
+      try {
+        await fetch();
+        fail('expected a ModelFetchFailure');
+      } on ModelFetchFailure catch (e) {
+        failure = e;
+      }
+    });
+    return (failure, waits);
+  }
+
+  /// A sink that already holds the first [length] bytes of the file, with
+  /// the prefix a provider passes for bytes that came from [source].
+  (MemoryModelSink, ModelHeldPrefix) heldFrom(ModelSource source, int length) {
+    final prefix = bytes.sublist(0, length);
+    return (
+      MemoryModelSink()..add(prefix),
+      ModelHeldPrefix(uri: source.uri, hash: ModelSha256()..add(prefix)),
+    );
+  }
+
+  group('attempts of a host that sent no bytes', () {
+    // Host A is cut after 1000 bytes and cannot be reached again; host B
+    // then fails on every request.
+    ScriptedFetcher cutThenDown(ModelFetchResponse Function(Uri uri) hostB) {
+      var cut = false;
+      return ScriptedFetcher((uri, start) {
+        if (uri.host == 'b.example') return hostB(uri);
+        if (cut) throw FakeNetworkException('Connection refused', uri);
+        cut = true;
+        return cutBody(bytes, 0, 1000);
+      });
+    }
+
+    const afterTheCut = [
+      'a.example 0',
+      // The resume after the cut is free; the three attempts follow.
+      'a.example 1000',
+      'a.example 1000',
+      'a.example 1000',
+      'b.example 0',
+      'b.example 0',
+      'b.example 0',
+    ];
+
+    test('a later host that throws is asked attemptsPerHost times', () async {
+      final fetcher = cutThenDown(
+        (uri) => throw FakeNetworkException('Connection refused', uri),
+      );
+      final sink = MemoryModelSink();
+      final (failure, waits) = await failureOf(
+        () => downloader(fetcher).fetchInto(file, [a, b], sink),
+      );
+      expect(fetcher.requests, afterTheCut);
+      // One flat wait before the free resume, then 1 and 2 units per host.
+      expect(waits, [hour, hour, hour * 2, hour, hour * 2]);
+      expect(failure.attempts, hasLength(7));
+      // Host A's bytes stay for a later try.
+      expect(sink.length, 1000);
+    });
+
+    test('a later host that answers 503 is asked as often', () async {
+      final fetcher = cutThenDown((uri) => statusResponse(503));
+      final sink = MemoryModelSink();
+      final (failure, waits) = await failureOf(
+        () => downloader(fetcher).fetchInto(file, [a, b], sink),
+      );
+      expect(fetcher.requests, afterTheCut);
+      expect(waits, [hour, hour, hour * 2, hour, hour * 2]);
+      expect(failure.attempts.sublist(4).map((a) => a.statusCode), [
+        503,
+        503,
+        503,
+      ]);
+      expect(sink.length, 1000);
+    });
+
+    test('after a restart: the host of the kept part, then another', () async {
+      final fetcher = ScriptedFetcher(
+        (uri, start) => uri.host == 'a.example'
+            ? statusResponse(503)
+            : throw FakeNetworkException('Connection refused', uri),
+      );
+      final (sink, held) = heldFrom(a, 1000);
+      final (failure, waits) = await failureOf(
+        () => downloader(fetcher).fetchInto(file, [a, b], sink, held: held),
+      );
+      expect(fetcher.requests, [
+        'a.example 1000',
+        'a.example 1000',
+        'a.example 1000',
+        'b.example 0',
+        'b.example 0',
+        'b.example 0',
+      ]);
+      expect(waits, [hour, hour * 2, hour, hour * 2]);
+      expect(failure.attempts, hasLength(6));
+      expect(sink.length, 1000);
+    });
+
+    test('after a restart: a part of the second host is tried first', () async {
+      final fetcher = ScriptedFetcher(
+        (uri, start) => uri.host == 'a.example'
+            ? statusResponse(503)
+            : throw FakeNetworkException('Connection refused', uri),
+      );
+      final (sink, held) = heldFrom(b, 1000);
+      final (_, waits) = await failureOf(
+        () => downloader(fetcher).fetchInto(file, [a, b], sink, held: held),
+      );
+      expect(fetcher.requests, [
+        'b.example 1000',
+        'b.example 1000',
+        'b.example 1000',
+        'a.example 0',
+        'a.example 0',
+        'a.example 0',
+      ]);
+      expect(waits, [hour, hour * 2, hour, hour * 2]);
+      expect(sink.length, 1000);
+    });
+
+    test('a resume that received bytes is still free', () async {
+      // One attempt per host. Host A is cut and then down; host B starts
+      // the file again, is cut once, and finishes it with a resume.
+      var cutA = false;
+      var cutB = false;
+      final fetcher = ScriptedFetcher((uri, start) {
+        if (uri.host == 'a.example') {
+          if (cutA) throw FakeNetworkException('Connection refused', uri);
+          cutA = true;
+          return cutBody(bytes, 0, 1000);
+        }
+        if (start > 0) return rangeResponse(bytes, start);
+        expect(cutB, isFalse, reason: 'host B was asked from zero twice');
+        cutB = true;
+        return cutBody(bytes, 0, 500);
+      });
+      final sink = MemoryModelSink();
+      final waits = await retryWaitsOf(
+        () => downloader(
+          fetcher,
+          attemptsPerHost: 1,
+        ).fetchInto(file, [a, b], sink),
+      );
+      expect(fetcher.requests, [
+        'a.example 0',
+        'a.example 1000',
+        'b.example 0',
+        'b.example 500',
+      ]);
+      expect(waits, [hour, hour]);
+      expect(sink.takeBytes(), bytes);
+    });
+  });
+}
+
+/// A [ModelRangeFetcher] whose every GET is answered by [handler], which
+/// receives the URL and the offset asked for (0 for a plain GET).
+class ScriptedFetcher extends ModelFetcher implements ModelRangeFetcher {
+  ScriptedFetcher(this.handler);
+
+  final FutureOr<ModelFetchResponse> Function(Uri uri, int start) handler;
+
+  /// Every request, as `<host> <offset>`.
+  final List<String> requests = [];
+
+  @override
+  Future<ModelFetchResponse> get(Uri uri) => getFrom(uri, 0);
+
+  @override
+  Future<ModelFetchResponse> getFrom(Uri uri, int start) async {
+    requests.add('${uri.host} $start');
+    return handler(uri, start);
+  }
+}
+
+/// A response with [status] and an empty body.
+ModelFetchResponse statusResponse(int status) => ModelFetchResponse(
+  statusCode: status,
+  contentLength: 0,
+  body: const Stream.empty(),
+);
+
+/// A 206 with [bytes] from [start] to the end.
+ModelFetchResponse rangeResponse(Uint8List bytes, int start) =>
+    ModelFetchResponse(
+      statusCode: 206,
+      contentLength: bytes.length - start,
+      rangeStart: start,
+      body: Stream.value(bytes.sublist(start)),
+    );
+
+/// An answer that promises [bytes] from [start] to the end (200, or 206 when
+/// [start] is above 0) and whose connection breaks at offset [end].
+ModelFetchResponse cutBody(Uint8List bytes, int start, int end) =>
+    ModelFetchResponse(
+      statusCode: start > 0 ? 206 : 200,
+      contentLength: bytes.length - start,
+      rangeStart: start > 0 ? start : null,
+      body: Stream.fromFutures([
+        Future.value(bytes.sublist(start, end)),
+        Future.error(const FakeNetworkException('reset', null)),
+      ]),
+    );
+
+/// Runs [body] in a zone where every timer of an hour or more fires at
+/// once, and returns the durations of those timers in order. The test
+/// downloaders wait an hour (then two, then four) before a retry, and
+/// nothing else in them waits that long, so these are the retry waits.
+Future<List<Duration>> retryWaitsOf(Future<void> Function() body) async {
+  final waits = <Duration>[];
+  await runZoned(
+    body,
+    zoneSpecification: ZoneSpecification(
+      createTimer: (self, parent, zone, duration, callback) {
+        if (duration < const Duration(hours: 1)) {
+          return parent.createTimer(zone, duration, callback);
+        }
+        waits.add(duration);
+        return parent.createTimer(zone, Duration.zero, callback);
+      },
+    ),
+  );
+  return waits;
+}
