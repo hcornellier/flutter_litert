@@ -68,8 +68,45 @@ void main() {
     }
   }
 
+  JSAny? savedDelete;
+
+  /// Makes Cache.delete reject once [after] deletes have succeeded, as if
+  /// the page went away in the middle of a delete.
+  void failDeletesAfter(int after) {
+    savedDelete = cacheProto.getProperty<JSAny?>('delete'.toJS);
+    final original = savedDelete! as JSFunction;
+    var count = 0;
+    cacheProto.setProperty(
+      'delete'.toJS,
+      ((JSObject self, JSAny request) {
+        if (count++ >= after) {
+          return Future<void>.error(StateError('The page is gone')).toJS;
+        }
+        return original.callAsFunction(self, request) as JSPromise;
+      }).toJSCaptureThis,
+    );
+  }
+
+  void restoreDelete() {
+    if (savedDelete != null) {
+      cacheProto.setProperty('delete'.toJS, savedDelete);
+      savedDelete = null;
+    }
+  }
+
+  /// Removes the entries named [names] (as [keys] names them) behind the
+  /// cache's back.
+  Future<void> drop(Iterable<String> names) async {
+    final cache = await web.window.caches.open(cacheName).toDart;
+    for (final request in (await cache.keys().toDart).toDart) {
+      final name = request.url.substring(request.url.lastIndexOf('/') + 1);
+      if (names.contains(name)) await cache.delete(request).toDart;
+    }
+  }
+
   Future<void> clearAll() async {
     restorePut();
+    restoreDelete();
     await newCache().clear(['a.bin', 'b.bin']);
     await web.window.caches.delete(cacheName).toDart;
     failures.clear();
@@ -128,6 +165,99 @@ void main() {
     final part2 = requests.firstWhere((r) => r.url.endsWith('a.bin?part=2'));
     await cache.delete(part2).toDart;
     expect(await newCache().read('a.bin'), isNull);
+  });
+
+  group('a delete or a write that was cut short', () {
+    const all = [
+      'a.bin',
+      'a.bin?part=0',
+      'a.bin?part=1',
+      'a.bin?part=2',
+      'a.bin?part=3',
+    ];
+
+    // What is gone when the page closes midway, in any order of deleting.
+    for (final gone in [
+      ['a.bin'],
+      ['a.bin', 'a.bin?part=0'],
+      ['a.bin', 'a.bin?part=0', 'a.bin?part=1', 'a.bin?part=2'],
+      ['a.bin', 'a.bin?part=1', 'a.bin?part=3'],
+      ['a.bin?part=0'],
+      ['a.bin?part=3'],
+      ['a.bin?part=0', 'a.bin?part=2', 'a.bin?part=3'],
+    ]) {
+      test('without ${gone.join(', ')}: not cached, and clear removes the '
+          'rest', () async {
+        await newCache().write('a.bin', bytes);
+        await drop(gone);
+        expect(await keys(), all.where((k) => !gone.contains(k)).toList());
+        expect(await newCache().read('a.bin'), isNull);
+        await newCache().clear(['a.bin']);
+        expect(await keys(), isEmpty);
+        // Nothing is left, so the Cache Storage cache itself went too.
+        expect((await web.window.caches.has(cacheName).toDart).toDart, isFalse);
+      });
+
+      test('without ${gone.join(', ')}: delete removes the rest, and a new '
+          'write is whole', () async {
+        await newCache().write('a.bin', bytes);
+        await drop(gone);
+        await newCache().delete('a.bin');
+        expect(await keys(), isEmpty);
+
+        await newCache().write('a.bin', bytes);
+        await drop(gone);
+        await newCache().write('a.bin', bytes.sublist(0, 2500));
+        expect(await keys(), [
+          'a.bin',
+          'a.bin?part=0',
+          'a.bin?part=1',
+          'a.bin?part=2',
+        ]);
+        expect(await newCache().read('a.bin'), bytes.sublist(0, 2500));
+      });
+    }
+
+    for (var after = 0; after < 5; after++) {
+      test('a delete that stops after $after entries leaves nothing '
+          'behind for good', () async {
+        await newCache().write('a.bin', bytes);
+        await newCache().write('b.bin', bytes.sublist(0, 10));
+        failDeletesAfter(after);
+        await newCache().delete('a.bin');
+        restoreDelete();
+        expect(await keys(), hasLength(all.length - after + 1));
+        expect(await newCache().read('a.bin'), isNull);
+        await newCache().clear(['a.bin']);
+        expect(await keys(), ['b.bin']);
+        await newCache().clear(['b.bin']);
+        expect((await web.window.caches.has(cacheName).toDart).toDart, isFalse);
+      });
+    }
+
+    test('the parts of a file whose name needs escaping are found', () async {
+      const name = 'dir a/x+y(1)%.bin';
+      await newCache().write(name, bytes);
+      expect(await keys(), hasLength(5));
+      expect(await newCache().read(name), bytes);
+      await drop([(await keys()).first]);
+      await newCache().clear([name]);
+      expect(await keys(), isEmpty);
+    });
+
+    test(
+      'the parts of a file whose name another one starts with stay',
+      () async {
+        await newCache().write('a.bin', bytes);
+        await newCache().write('a.bin2', bytes);
+        await newCache().delete('a.bin');
+        expect(await keys(), [
+          for (final k in all) k.replaceFirst('a.bin', 'a.bin2'),
+        ]);
+        expect(await newCache().read('a.bin2'), bytes);
+        await newCache().clear(['a.bin2']);
+      },
+    );
   });
 
   test('a refused write is reported; the file stays in memory', () async {

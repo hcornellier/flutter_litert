@@ -139,7 +139,7 @@ class ModelCache {
           )
           .toDart;
     } catch (_) {
-      await _deleteParts(cache, fileName, parts);
+      await _deleteParts(cache, fileName);
       rethrow;
     }
   }
@@ -156,23 +156,27 @@ class ModelCache {
     }
   }
 
+  /// Deletes the parts of [fileName], then its index (or its single entry).
+  ///
+  /// The index goes last, so a delete that is cut short (the tab closes)
+  /// leaves an index with parts missing, which reads as not cached, and the
+  /// parts are found by their keys, not by counting up from part 0: no
+  /// order of an interrupted write or delete leaves an entry that the next
+  /// [_delete] of the file does not find.
   Future<void> _delete(web.Cache cache, String fileName) async {
-    final index = await cache.match(_key(fileName)).toDart;
-    final parts = int.tryParse(index?.headers.get(_partsHeader) ?? '');
+    await _deleteParts(cache, fileName);
     await cache.delete(_key(fileName)).toDart;
-    await _deleteParts(cache, fileName, parts);
   }
 
-  /// Deletes the parts of [fileName]: [count] of them when known, else
-  /// every part found (a write that stopped before its index).
-  Future<void> _deleteParts(
-    web.Cache cache,
-    String fileName,
-    int? count,
-  ) async {
-    for (var i = 0; count == null || i < count; i++) {
-      final deleted = (await cache.delete(_partKey(fileName, i)).toDart).toDart;
-      if (count == null && !deleted) break;
+  /// Deletes every part of [fileName]: each entry of the cache whose key is
+  /// a part key of the file, whatever its number.
+  Future<void> _deleteParts(web.Cache cache, String fileName) async {
+    // As the browser writes the key of an entry.
+    final prefix = '${web.URL(_key(fileName).toDart).href}?part=';
+    for (final request in (await cache.keys().toDart).toDart) {
+      if (request.url.startsWith(prefix)) {
+        await cache.delete(request).toDart;
+      }
     }
   }
 
@@ -183,8 +187,8 @@ class ModelCache {
   /// Nothing to do on the web: Cache Storage never moved.
   Future<void> clearLegacy(Iterable<String> fileNames) async {}
 
-  /// Removes the files named [fileNames] (with their parts); every other
-  /// entry stays.
+  /// Removes the files named [fileNames] (with their parts, also the parts
+  /// an interrupted write or delete left); every other entry stays.
   ///
   /// The Cache Storage cache itself is deleted once it holds nothing more.
   Future<void> clear(Iterable<String> fileNames) async {
