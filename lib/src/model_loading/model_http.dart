@@ -73,6 +73,9 @@ abstract class ModelFetcher {
   }) => platform.createPlatformFetcher(timeout, headerTimeout ?? timeout);
 
   /// Starts a GET of [uri] and completes when the response headers arrive.
+  ///
+  /// A caller whose wait for the headers runs out asks again, and cancels
+  /// the body of this response at once should it still arrive.
   Future<ModelFetchResponse> get(Uri uri);
 }
 
@@ -114,7 +117,9 @@ abstract interface class ModelRangeFetcher implements ModelFetcher {
   /// A server that honours the range answers 206: set
   /// [ModelFetchResponse.rangeStart] to the offset its `Content-Range`
   /// header gives. Any other answer is used as an answer to [get]: a 200
-  /// restarts the file from zero.
+  /// restarts the file from zero. A client error other than 404, 408, 416
+  /// and 429 may be about the `Range` header, so [get] is then called once
+  /// for the whole file, and the source is not asked for a part again.
   Future<ModelFetchResponse> getFrom(Uri uri, int start);
 }
 
