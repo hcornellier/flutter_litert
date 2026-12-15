@@ -45,9 +45,10 @@ class ModelFetchResponse {
 /// itself and returns the final response with any status; it throws an
 /// [Exception] when there is no response at all (no network, DNS, TLS, a
 /// refused connection). The caller retries, enforces its timeout and checks
-/// the SHA-256. A [ModelRedirectException] is the one exception that is
-/// not taken for a missing connection: the built-in native fetcher throws
-/// it when the redirects do not end.
+/// the SHA-256. Two exceptions of [get] are not taken for a missing
+/// connection: a `TimeoutException` is recorded as a timeout, and a
+/// [ModelRedirectException], which a fetcher throws when the redirects of
+/// a request do not lead to the file, as an HTTP error of that host.
 abstract class ModelFetcher {
   /// Lets subclasses be constant.
   const ModelFetcher();
@@ -198,17 +199,40 @@ class ModelNetworkException implements Exception {
 /// Thrown by a [ModelFetcher] whose redirects did not lead to an answer:
 /// too many of them, or a loop.
 ///
-/// The host answered, so the download records the attempt as
-/// `ModelErrorReason.httpError`, not `offline`, and goes on to the next
-/// host without asking this one again.
+/// A custom fetcher throws it from [ModelFetcher.get] and
+/// [ModelRangeFetcher.getFrom] when its HTTP stack gives up on the
+/// redirects of a request, in place of that stack's own exception:
+///
+/// ```dart
+/// @override
+/// Future<ModelFetchResponse> get(Uri uri) async {
+///   try {
+///     return await myGet(uri);
+///   } on MyTooManyRedirects catch (e) {
+///     throw ModelRedirectException('$e', uri);
+///   }
+/// }
+/// ```
+///
+/// A download takes any other exception of a fetcher for a host that could
+/// not be reached: `ModelErrorReason.offline`, tried again, with the advice
+/// to check the connection. This one says that the host answered. The
+/// attempt is recorded as `ModelErrorReason.httpError` with the detail
+/// `The redirects did not lead to the file: <message> (<uri>)`, the host
+/// is not asked again for that file, and the next host is tried at once.
+///
+/// The built-in native fetcher throws it after more than 10 redirects and
+/// for a redirect loop. A browser reports such a failure like any other
+/// failed `fetch`, so the built-in web fetcher never throws it.
 class ModelRedirectException implements Exception {
   /// Creates an exception.
   const ModelRedirectException(this.message, this.uri);
 
-  /// What failed, such as `Redirect limit exceeded`.
+  /// What failed, such as `Redirect limit exceeded`. It is part of the
+  /// attempt's detail.
   final String message;
 
-  /// The URL that was requested first.
+  /// The URL that was asked for (the first one, before any redirect).
   final Uri uri;
 
   @override
