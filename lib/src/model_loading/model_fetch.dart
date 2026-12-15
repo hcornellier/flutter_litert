@@ -145,7 +145,8 @@ class ModelDownloader {
   /// Downloads [file] from [sources] in order and returns its verified
   /// bytes.
   ///
-  /// [onBytes] receives the bytes received so far of the current attempt.
+  /// [onBytes] receives the bytes received so far of the current attempt;
+  /// an error it throws ends the download and is thrown from here as it is.
   /// Throws a [ModelFetchFailure] with every attempt when no source served
   /// the right bytes, or with no attempt when [sources] is empty.
   Future<Uint8List> fetch(
@@ -170,7 +171,9 @@ class ModelDownloader {
   /// other than 404, 408, 416 and 429 may be refusing the `Range` header:
   /// it is asked once more, for the whole file, and its 200 restarts the
   /// file. [onResume] receives the offset of every attempt that
-  /// continued a file. [onBytes] receives the bytes held so far.
+  /// continued a file. [onBytes] receives the bytes held so far; an error
+  /// it throws ends the download at once and is thrown from here as it
+  /// is, with nothing retried and the bytes received left in [sink].
   ///
   /// With [held], [sink] already holds the first bytes of the file from an
   /// earlier run (a `.part` file left by an app that was closed or killed):
@@ -473,11 +476,21 @@ class ModelDownloader {
           throw _SinkFailed(e, stack);
         }
         state.hash.add(chunk);
-        onBytes?.call(sink.length);
+        if (onBytes != null) {
+          try {
+            onBytes(sink.length);
+          } on Object catch (e, stack) {
+            throw _CallbackFailed(e, stack);
+          }
+        }
       }
     } on _SinkFailed catch (failed) {
       // Storing failed (a full disk): not the network's fault, and not
       // something a retry fixes. The caller reports it.
+      Error.throwWithStackTrace(failed.error, failed.stack);
+    } on _CallbackFailed catch (failed) {
+      // The caller's own callback threw: its error, not the host's.
+      // Nothing is retried, and the bytes received stay in the sink.
       Error.throwWithStackTrace(failed.error, failed.stack);
     } on _TooLong {
       await restart();
@@ -668,6 +681,13 @@ class _Progress {
 
 class _SinkFailed implements Exception {
   const _SinkFailed(this.error, this.stack);
+
+  final Object error;
+  final StackTrace stack;
+}
+
+class _CallbackFailed implements Exception {
+  const _CallbackFailed(this.error, this.stack);
 
   final Object error;
   final StackTrace stack;

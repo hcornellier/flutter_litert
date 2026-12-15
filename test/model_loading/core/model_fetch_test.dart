@@ -314,6 +314,37 @@ void main() {
     });
   });
 
+  group("an error from the caller's progress callback", () {
+    // An exception used to be taken for a cut connection and retried.
+    for (final Object bug in [
+      const FormatException('thrown by the app'),
+      StateError('thrown by the app'),
+    ]) {
+      test('a ${bug.runtimeType} ends the download, unchanged', () async {
+        final body = TrackedBody(chunks: [bytes.sublist(0, 1000)]);
+        final fetcher = ScriptedFetcher((uri, start) => body.response(200));
+        final sink = MemoryModelSink();
+        Object? thrown;
+        final waits = await retryWaitsOf(() async {
+          try {
+            await downloader(
+              fetcher,
+            ).fetchInto(file, [a, b], sink, onBytes: (received) => throw bug);
+          } catch (e) {
+            thrown = e;
+          }
+        });
+        expect(thrown, same(bug));
+        // Not retried, no other host, and the request is ended.
+        expect(fetcher.requests, ['a.example 0']);
+        expect(waits, isEmpty);
+        expect(body.cancelled, isTrue);
+        // The bytes that arrived are kept.
+        expect(sink.length, 1000);
+      });
+    }
+  });
+
   group('an answer nobody reads is ended', () {
     test('one that comes after the header timeout', () async {
       final answer = Completer<ModelFetchResponse>();
@@ -571,26 +602,28 @@ class _ResetFailsSink implements ModelSink {
   Future<void> reset() async => throw const _DiskError();
 }
 
-/// The body of one answer, which never sends anything and records whether
-/// it was listened to and cancelled. With [failOnCancel], cancelling it
-/// fails.
+/// The body of one answer, which sends [chunks] and then stays open, and
+/// records whether it was listened to and cancelled. With [failOnCancel],
+/// cancelling it fails.
 class TrackedBody {
-  TrackedBody({this.failOnCancel = false});
+  TrackedBody({this.failOnCancel = false, this.chunks = const []});
 
   final bool failOnCancel;
+  final List<List<int>> chunks;
   bool listened = false;
   bool cancelled = false;
 
-  ModelFetchResponse response(int status) => ModelFetchResponse(
-    statusCode: status,
-    body: StreamController<List<int>>(
+  ModelFetchResponse response(int status) {
+    final controller = StreamController<List<int>>(
       onListen: () => listened = true,
       onCancel: () {
         cancelled = true;
         if (failOnCancel) throw const FakeNetworkException('abort', null);
       },
-    ).stream,
-  );
+    );
+    chunks.forEach(controller.add);
+    return ModelFetchResponse(statusCode: status, body: controller.stream);
+  }
 }
 
 /// A [ModelRangeFetcher] whose every GET is answered by [handler], which

@@ -253,6 +253,12 @@ abstract class ModelProvider {
   /// A file that another call ([load], [loadFile] or [download]) is
   /// downloading already is not fetched again: this call waits for that
   /// download, and [onProgress] follows it from the bytes it has so far.
+  ///
+  /// An error thrown by [onProgress] comes out of this call as it is.
+  /// Thrown while bytes arrive, it also stops the download of that file:
+  /// nothing is retried, every other call that waits for the same download
+  /// fails with the same error, and on native platforms the bytes received
+  /// stay for the next try.
   Future<void> download(
     Iterable<String> files, {
     ModelDownloadProgressCallback? onProgress,
@@ -579,7 +585,7 @@ abstract class ModelProvider {
     }
     final shared = _progress[name] = _SharedProgress();
     shared.add(onBytes);
-    final future = _fetchToFile(entry, bundledFirst, shared.report);
+    final future = _fetchToFile(entry, bundledFirst, shared);
     _inFlightFiles[name] = future;
     // A block body on purpose, as in _loadDownloaded.
     future.whenComplete(() {
@@ -594,7 +600,7 @@ abstract class ModelProvider {
   Future<String> _fetchToFile(
     ModelFile entry,
     bool bundledFirst,
-    void Function(int received)? onBytes,
+    _SharedProgress progress,
   ) async {
     final name = entry.name;
     final cached = await _verifiedPath(entry);
@@ -652,7 +658,7 @@ abstract class ModelProvider {
     if (held != null) {
       // Progress starts at the bytes on disk.
       try {
-        onBytes?.call(part.length);
+        progress.report(part.length);
       } catch (_) {
         // The app's own callback threw. The part is as good as it was:
         // release it for the next try, and let the error through as it is.
@@ -665,7 +671,7 @@ abstract class ModelProvider {
         entry,
         sources,
         part,
-        onBytes: onBytes,
+        onBytes: progress.report,
         held: held,
         onStart: resumable?.recordStart,
       );
@@ -688,13 +694,22 @@ abstract class ModelProvider {
         attempts: attempts,
         message: _downloadMessage(name, reason, attempts),
       );
-    } on Exception catch (e) {
+    } catch (e) {
+      if (identical(e, progress.error)) {
+        // The app's own progress callback threw, not the download. The
+        // bytes received are good: they stay for the next try, and the
+        // error goes to the caller as it is.
+        if (resumable != null) {
+          await _keep(resumable);
+        } else {
+          await _discard(part);
+        }
+        rethrow;
+      }
+      await _discard(part);
+      if (e is! Exception) rethrow;
       // Writing the .part file failed (a full disk).
-      await _discard(part);
       throw _cacheWriteFailed(name, prefix, e, stage: 'downloading');
-    } catch (_) {
-      await _discard(part);
-      rethrow;
     }
     try {
       await part.close();
@@ -1107,6 +1122,11 @@ class _SharedProgress {
   final List<void Function(int received)> _callbacks = [];
   int? _received;
 
+  /// What a callback threw from [report], if one did: an error of the
+  /// app's own code, which ends the download for every call that waits
+  /// for it.
+  Object? error;
+
   /// Adds the callback of one call. A call that joins after bytes were
   /// reported is told the count so far at once.
   void add(void Function(int received)? onBytes) {
@@ -1119,9 +1139,14 @@ class _SharedProgress {
   /// Passes [received], the bytes held so far, to every callback.
   void report(int received) {
     _received = received;
-    // By index: a callback may start a call that adds another one.
-    for (var i = 0; i < _callbacks.length; i++) {
-      _callbacks[i](received);
+    try {
+      // By index: a callback may start a call that adds another one.
+      for (var i = 0; i < _callbacks.length; i++) {
+        _callbacks[i](received);
+      }
+    } catch (e) {
+      error = e;
+      rethrow;
     }
   }
 }

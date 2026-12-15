@@ -719,6 +719,68 @@ void main() {
           expect(requests, hasLength(1));
         },
       );
+
+      test('an error from its onProgress while bytes arrive ends the '
+          'download for every call', () async {
+        const bug = FormatException('thrown by the app');
+        final gate = Completer<void>();
+        final models = download(fetcher: gated(gate));
+        final loading = models.load('a.tflite');
+        final downloading = models.download(
+          ['a.tflite'],
+          onProgress: (progress) {
+            if (progress.fileBytes > 1024) throw bug;
+            if (!gate.isCompleted) gate.complete();
+          },
+        );
+        final timer = fallback(gate);
+        await Future.wait([
+          expectLater(loading, throwsA(same(bug))),
+          expectLater(downloading, throwsA(same(bug))),
+        ]);
+        timer.cancel();
+        expect(requests, hasLength(1));
+        expect(await models.isAvailable('a.tflite'), isFalse);
+      });
+
+      test('an error from its onProgress when it joins is its own', () async {
+        const bug = FormatException('thrown by the app');
+        final gate = Completer<void>();
+        final models = download(fetcher: gated(gate));
+        final first = <int>[];
+        final started = Completer<void>();
+        final downloading = models.download(
+          ['a.tflite'],
+          onProgress: (progress) {
+            first.add(progress.fileBytes);
+            if (!started.isCompleted) started.complete();
+          },
+        );
+        await started.future;
+        // Told the bytes so far at once, and throws: the download goes on.
+        await expectLater(
+          models.download(['a.tflite'], onProgress: (progress) => throw bug),
+          throwsA(same(bug)),
+        );
+        gate.complete();
+        await downloading;
+        expect(first, [1024, 2048, 3072, 4096, 4096]);
+        expect(requests, hasLength(1));
+      });
+    });
+
+    test('an error from onProgress ends the download, unchanged', () async {
+      const bug = FormatException('thrown by the app');
+      final models = download();
+      await expectLater(
+        models.download(['a.tflite'], onProgress: (progress) => throw bug),
+        throwsA(same(bug)),
+      );
+      // Not taken for a cut connection: one request, no other host.
+      expect(requests, hasLength(1));
+      expect(await models.isAvailable('a.tflite'), isFalse);
+      expect(await models.load('a.tflite'), testFiles['a.tflite']);
+      expect(requests, hasLength(2));
     });
 
     test('a corrupt cache entry is ignored and downloaded again', () async {

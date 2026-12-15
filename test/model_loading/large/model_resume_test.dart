@@ -174,6 +174,36 @@ void main() {
       });
     }
 
+    test(
+      'a progress callback that throws mid-download keeps the part',
+      () async {
+        const bug = FormatException('thrown by the app');
+        await expectLater(
+          models().loadFile(
+            bigName,
+            onProgress: (p) {
+              if (p.fileBytes >= half) throw bug;
+            },
+          ),
+          throwsA(same(bug)),
+        );
+        // One request, not retried; what arrived is on disk with its record.
+        expect(server.requests, ['- -']);
+        final kept = File(sep(partName)).lengthSync();
+        expect(kept, greaterThanOrEqualTo(half));
+        expect(File(sep('$partName.json')).existsSync(), isTrue);
+        server.reset();
+        final path = await models().loadFile(bigName);
+        await expectVerified(path);
+        // The rest only (nothing, had the last chunk completed the file).
+        expect(
+          server.requests,
+          kept == size ? isEmpty : ['bytes=$kept- if-range="v1"'],
+        );
+        expect(server.sent, size - kept);
+      },
+    );
+
     test('a complete part is moved into place without the network', () async {
       leavePart(syntheticBytes(0, size));
       final path = await models().loadFile(bigName);
