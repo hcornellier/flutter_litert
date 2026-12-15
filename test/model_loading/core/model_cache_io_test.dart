@@ -170,6 +170,87 @@ void main() {
     });
   });
 
+  group('part names', () {
+    final sep = Platform.pathSeparator;
+    final sha = 'ab' * 32;
+    final sha16 = sha.substring(0, 16);
+    final longAgo = DateTime.now().subtract(const Duration(hours: 2));
+    // The process id of some other process.
+    final otherPid = pid + 1;
+    late String nested;
+
+    setUp(() {
+      nested = '${directory.path}${sep}nested';
+      Directory(nested).createSync();
+    });
+
+    File put(String name, {bool old = true}) {
+      final file = File('$nested$sep$name')..writeAsStringSync('{}');
+      if (old) file.setLastModifiedSync(longAgo);
+      return file;
+    }
+
+    test('the resumable part of model.1 is never taken for a part of '
+        'model', () async {
+      // `model.1.<16 hex>.part` also reads as <name>.<pid>.<hex>.part.
+      put('model.1.$sha16.part');
+      put('model.1.$sha16.part.json');
+      put('model.1.$sha16.part.$otherPid.lock');
+      // What a killed write of each file leaves (as earlier cores did too).
+      put('model.4242.9f3a.part');
+      put('model.1.4242.9f3a0b1c.part');
+
+      expect(
+        await cache.removeStaleParts('model', const Duration(hours: 1)),
+        1,
+      );
+      expect(names(), [
+        'model.1.4242.9f3a0b1c.part',
+        'model.1.$sha16.part',
+        'model.1.$sha16.part.$otherPid.lock',
+        'model.1.$sha16.part.json',
+      ]);
+      put('model.4242.9f3a.part', old: false);
+      await cache.clear(['model']);
+      expect(names(), [
+        'model.1.4242.9f3a0b1c.part',
+        'model.1.$sha16.part',
+        'model.1.$sha16.part.$otherPid.lock',
+        'model.1.$sha16.part.json',
+      ]);
+
+      // The file they belong to keeps its resumable part for its time...
+      expect(
+        await cache.removeStaleParts(
+          'model.1',
+          const Duration(hours: 1),
+          sha256: sha,
+          resumableAge: const Duration(days: 7),
+        ),
+        1,
+      );
+      expect(names(), ['model.1.$sha16.part', 'model.1.$sha16.part.json']);
+      // ... and clear removes it with its record.
+      await cache.clear(['model.1']);
+      expect(names(), isEmpty);
+    });
+
+    test('a part of another file with a longer name is left alone', () async {
+      put('a.tflite.$sha16.part');
+      put('a.tflite.$sha16.part.json');
+      put('a.tflite.$sha16.part.$otherPid.lock');
+      put('a.tflite.$sha16.part.$otherPid.lock.new');
+      put('a.tflite.12.0f.part');
+      for (final other in ['a', 'tflite', 'a.tflite.$sha16', 'a.tflite.12']) {
+        expect(await cache.removeStaleParts(other, Duration.zero), 0);
+        await cache.clear([other]);
+      }
+      expect(names(), hasLength(5));
+      await cache.clear(['a.tflite']);
+      expect(names(), isEmpty);
+    });
+  });
+
   group('paths', () {
     final sep = Platform.pathSeparator;
 

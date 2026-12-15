@@ -578,6 +578,12 @@ class ModelCache {
   /// as [openResumablePart] would take it. The claims other processes left
   /// next to a part go with it, or once neither they nor the part have been
   /// written for an hour.
+  ///
+  /// A `.part` file is only ever taken for [fileName]'s when the name
+  /// before its suffix is exactly [fileName]: the suffix of a resumable
+  /// part has 16 hex digits and the random suffix of any other at most 8,
+  /// so `model.1.<16 hex digits>.part` is the resumable part of `model.1`
+  /// and never a part of `model`.
   Future<int> removeStaleParts(
     String fileName,
     Duration age, {
@@ -777,8 +783,10 @@ class ModelCache {
     }
   }
 
-  /// The shape of the `.part` files [write] creates: `.<pid>.<hex>.part`.
-  static final RegExp _partSuffix = RegExp(r'\.[0-9]+\.[0-9a-f]+\.part$');
+  /// The shape of the `.part` files [write] and [openPart] create:
+  /// `.<pid>.<hex>.part`, with at most 8 hex digits (a 32-bit number), so
+  /// that the 16 of a resumable part are never taken for them.
+  static final RegExp _partSuffix = RegExp(r'\.[0-9]+\.[0-9a-f]{1,8}\.part$');
 
   /// Whether [name] is a `.part` file [write] made for one of [names].
   static bool _isPartOf(String name, Set<String> names) {
