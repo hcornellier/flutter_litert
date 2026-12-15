@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_litert/model_loading.dart';
 import 'package:flutter_litert/src/model_loading/model_fetch.dart';
+import 'package:flutter_litert/src/model_loading/model_http.dart'
+    show ModelRedirectException;
 import 'package:flutter_test/flutter_test.dart';
 
 import 'test_manifest.dart';
@@ -383,6 +385,34 @@ void main() {
       );
       await pumpEventQueue();
       expect(body.cancelled, isTrue);
+    });
+  });
+
+  group('what a failed request is called', () {
+    test('redirects that do not end: httpError, next host at once', () async {
+      final fetcher = ScriptedFetcher(
+        (uri, start) => uri.host == 'a.example'
+            ? throw ModelRedirectException('Redirect loop detected', uri)
+            : throw FakeNetworkException('Connection refused', uri),
+      );
+      final (failure, _) = await failureOf(
+        () => downloader(fetcher).fetchInto(file, [a, b], MemoryModelSink()),
+      );
+      expect(fetcher.requests, [
+        'a.example 0',
+        'b.example 0',
+        'b.example 0',
+        'b.example 0',
+      ]);
+      expect(failure.attempts.first.reason, ModelErrorReason.httpError);
+      expect(
+        failure.attempts.first.detail,
+        'The redirects did not lead to the file: Redirect loop detected '
+        '(https://a.example/a.tflite)',
+      );
+      expect(failure.attempts.first.outcome, 'HTTP error');
+      expect(failure.attempts[1].reason, ModelErrorReason.offline);
+      expect(failure.reason, ModelErrorReason.httpError);
     });
   });
 }

@@ -489,6 +489,59 @@ void main() {
         failsWith(ModelErrorReason.offline),
       );
     });
+
+    test('too many redirects are httpError, and not retried', () async {
+      const size = 1 << 16;
+      final models = BigModels.download(
+        size,
+        hosts: [server.host('redirectchain', size)],
+        cacheDirectory: cacheDirectory,
+        attemptsPerHost: 3,
+      );
+      try {
+        await models.loadFile(bigName);
+        fail('expected httpError');
+      } on BigModelException catch (e) {
+        expect(e.reason, ModelErrorReason.httpError);
+        expect(e.attempts.single.reason, ModelErrorReason.httpError);
+        expect(e.attempts.single.statusCode, isNull);
+        expect(
+          e.attempts.single.detail,
+          startsWith(
+            'The redirects did not lead to the file: Redirect limit exceeded',
+          ),
+        );
+        expect(e.message, contains('The hosts answered with errors'));
+      }
+      // The request and the 10 redirects the fetcher follows, once.
+      expect(server.requests, hasLength(11));
+    });
+
+    test('a redirect loop moves to the next host at once', () async {
+      const size = 1 << 16;
+      final models = BigModels.download(
+        size,
+        hosts: [server.host('redirectloop', size), server.host('ok', size)],
+        cacheDirectory: cacheDirectory,
+        attemptsPerHost: 3,
+      );
+      final path = await models.loadFile(bigName);
+      expect(File(path).lengthSync(), size);
+      expect(server.requests.last, 'ok/$size/$bigName -');
+      // The loop is found within the redirects of one request: no retry.
+      expect(server.requests.length, lessThanOrEqualTo(12));
+
+      final loop = BigModels.download(
+        size,
+        hosts: [server.host('redirectloop', size)],
+        cacheDirectory: '$cacheDirectory${Platform.pathSeparator}loop',
+        attemptsPerHost: 1,
+      );
+      await expectLater(
+        loop.loadFile(bigName),
+        failsWith(ModelErrorReason.httpError),
+      );
+    });
   });
 
   group('storage failures', () {

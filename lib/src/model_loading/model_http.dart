@@ -45,7 +45,9 @@ class ModelFetchResponse {
 /// itself and returns the final response with any status; it throws an
 /// [Exception] when there is no response at all (no network, DNS, TLS, a
 /// refused connection). The caller retries, enforces its timeout and checks
-/// the SHA-256.
+/// the SHA-256. A [ModelRedirectException] is the one exception that is
+/// not taken for a missing connection: the built-in native fetcher throws
+/// it when the redirects do not end.
 abstract class ModelFetcher {
   /// Lets subclasses be constant.
   const ModelFetcher();
@@ -172,6 +174,26 @@ class ModelNetworkException implements Exception {
   final String message;
 
   /// The URL that was requested.
+  final Uri uri;
+
+  @override
+  String toString() => '$message (${uri.toString()})';
+}
+
+/// Thrown by a [ModelFetcher] whose redirects did not lead to an answer:
+/// too many of them, or a loop.
+///
+/// The host answered, so the download records the attempt as
+/// `ModelErrorReason.httpError`, not `offline`, and goes on to the next
+/// host without asking this one again.
+class ModelRedirectException implements Exception {
+  /// Creates an exception.
+  const ModelRedirectException(this.message, this.uri);
+
+  /// What failed, such as `Redirect limit exceeded`.
+  final String message;
+
+  /// The URL that was requested first.
   final Uri uri;
 
   @override

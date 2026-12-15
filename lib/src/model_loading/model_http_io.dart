@@ -10,8 +10,9 @@ ModelFetcher createPlatformFetcher(Duration timeout, Duration headerTimeout) =>
 
 /// A GET with `dart:io`'s [HttpClient]: one client per request, closed when
 /// the body ends or is cancelled. The default proxy settings and User-Agent
-/// are kept. Redirects are followed, up to 10. [getFrom] sends a `Range`
-/// header, which redirects keep, and [getFromIfRange] also `If-Range`.
+/// are kept. Redirects are followed, up to 10; more, or a redirect loop,
+/// is a [ModelRedirectException]. [getFrom] sends a `Range` header, which
+/// redirects keep, and [getFromIfRange] also `If-Range`.
 class _IoFetcher extends ModelFetcher implements ModelValidatingFetcher {
   const _IoFetcher(this.timeout);
 
@@ -53,6 +54,9 @@ class _IoFetcher extends ModelFetcher implements ModelValidatingFetcher {
         throw TimeoutException('$uri: ${e.message}', timeout);
       }
       rethrow;
+    } on RedirectException catch (e) {
+      client.close(force: true);
+      throw ModelRedirectException(e.message, uri);
     } catch (_) {
       client.close(force: true);
       rethrow;

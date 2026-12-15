@@ -73,6 +73,8 @@ class FaultServer {
   /// - `long`: the file plus 1000 extra bytes (announced).
   /// - `short`: the first half of the file, complete (announced as such).
   /// - `slow<bps>`: the file at bps bytes per second.
+  /// - `redirectloop`: a 302 to the same URL.
+  /// - `redirectchain`: a 302 to the same path with a new query, for ever.
   Future<void> handle(HttpRequest request) async {
     final r = request.response;
     final segments = request.uri.pathSegments;
@@ -93,6 +95,18 @@ class FaultServer {
     final honoursRange = !mode.startsWith('norange');
     var start = match != null && honoursRange ? int.parse(match.group(1)!) : 0;
 
+    if (mode == 'redirectloop' || mode == 'redirectchain') {
+      final hop = int.parse(request.uri.queryParameters['hop'] ?? '0');
+      r.statusCode = HttpStatus.found;
+      r.headers.set(
+        HttpHeaders.locationHeader,
+        mode == 'redirectloop'
+            ? request.uri.path
+            : '${request.uri.path}?hop=${hop + 1}',
+      );
+      await r.close();
+      return;
+    }
     if (mode.startsWith('slowheaders')) {
       await Future<void>.delayed(
         Duration(milliseconds: int.parse(mode.substring(11))),

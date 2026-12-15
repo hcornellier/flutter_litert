@@ -39,7 +39,9 @@ class ModelDownloader {
   /// away (network errors, timeouts, HTTP 408, 429 and 5xx, a wrong SHA-256)
   /// are retried after [retryDelay], then twice as long, and so on (1 s, 2 s,
   /// 4 s by default). Any other HTTP status (403, 404, ...) moves to the next
-  /// source at once. [timeout] is the longest silence allowed while
+  /// source at once, and so do redirects that do not end (a
+  /// [ModelRedirectException] of the fetcher). [timeout] is the longest
+  /// silence allowed while
   /// connecting or between two chunks; [headerTimeout] (default: [timeout])
   /// is the longest wait for the response headers. Every GET goes through
   /// [fetcher] (default: [ModelFetcher.platform] with both timeouts).
@@ -339,6 +341,16 @@ class ModelDownloader {
           ModelErrorReason.timeout,
           'No response within ${_seconds(headerTimeout)}.',
         ),
+      );
+    } on ModelRedirectException catch (e) {
+      // The host answered, with redirects that never reach the file: an
+      // HTTP error of that host, and the same on a retry.
+      throw _Failed(
+        failure(
+          ModelErrorReason.httpError,
+          'The redirects did not lead to the file: $e',
+        ),
+        retryable: false,
       );
     } on Exception catch (e) {
       throw _Failed(failure(ModelErrorReason.offline, 'Network error: $e'));
