@@ -26,15 +26,17 @@ enum ModelErrorReason {
   /// configured host carries the file.
   notFound,
 
-  /// A host answered with another HTTP error status, or kept cutting the
-  /// connection before the end of the file.
+  /// A host answered with another HTTP error status, sent redirects that did
+  /// not lead to the file, or kept cutting the connection before the end of
+  /// the file.
   httpError,
 
   /// A host sent bytes whose SHA-256 differs from the expected one.
   checksumMismatch,
 
-  /// The file was downloaded and verified but could not be stored in the
-  /// cache.
+  /// The cache could not be used: its folder or part file could not be
+  /// created, a write failed during the download, or the verified file could
+  /// not be stored, moved (`importFile`) or read back.
   cacheWriteFailed,
 }
 
@@ -50,7 +52,8 @@ class ModelAttempt {
   });
 
   /// A short name of the source: `GitHub`, `Hugging Face`, the host name of
-  /// a custom URL, or `bundle` for the app's assets.
+  /// a custom URL, `bundle` for the app's assets, or `allowedModels`,
+  /// `cache`, `import` or `hosts` for local checks.
   final String host;
 
   /// The URL that was requested, or null for a bundled asset.

@@ -62,10 +62,11 @@ class ModelDownloader {
   ///
   /// Each source gets up to [attemptsPerHost] attempts. Failures that may go
   /// away (network errors, timeouts, HTTP 408, 429 and 5xx, a wrong SHA-256)
-  /// are retried after [retryDelay], then twice as long, and so on (1 s, 2 s,
-  /// 4 s by default). Any other HTTP status (403, 404, ...) moves to the next
-  /// source at once, and so do redirects that do not end (a
-  /// [ModelRedirectException] of the fetcher).
+  /// are retried after [retryDelay], then twice as long, and so on (1 s,
+  /// then 2 s, with the default 3 attempts; a retry after a resume that made
+  /// progress waits a flat [retryDelay]). Any other HTTP status (403, 404,
+  /// ...) moves to the next source at once, and so do redirects that do not
+  /// end (a [ModelRedirectException] of the fetcher).
   ///
   /// [headerTimeout] (default: [timeout]) is the longest wait for the
   /// response headers of a GET, counted from the start of the request, so
@@ -148,7 +149,8 @@ class ModelDownloader {
   /// [onBytes] receives the bytes received so far of the current attempt;
   /// an error it throws ends the download and is thrown from here as it is.
   /// Throws a [ModelFetchFailure] with every attempt when no source served
-  /// the right bytes, or with no attempt when [sources] is empty.
+  /// the right bytes, or with one `notFound` attempt (host `hosts`) when
+  /// [sources] is empty.
   Future<Uint8List> fetch(
     ModelFile file,
     List<ModelSource> sources, {

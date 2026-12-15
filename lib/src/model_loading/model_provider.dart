@@ -56,14 +56,15 @@ abstract class ModelProvider {
   /// two chunks of a file. With the default [fetcher] on native platforms,
   /// [timeout] is also the longest wait for a connection, so a host that
   /// cannot be reached fails after the shorter of the two. On the web,
-  /// [onCacheWriteFailed] receives a file the browser refused to store
-  /// (quota): it is then kept in memory for this page only (default: a
-  /// line in the app's log).
+  /// [onCacheWriteFailed] receives a file the browser refused to store (a
+  /// full quota, or no Cache Storage on this page): it is then kept in
+  /// memory for this page only (default: a line in the app's log).
   ///
-  /// On native platforms a download streams into a `.part` file next to the
-  /// cache and is renamed into place once its SHA-256 is verified, so a
-  /// large file is never held whole in memory while it downloads; a cut
-  /// download resumes where it stopped when the host supports HTTP ranges.
+  /// On native platforms a download streams into a `.part` file in the cache
+  /// folder, next to the final file, and is renamed into place once its
+  /// SHA-256 is verified, so a large file is never held whole in memory
+  /// while it downloads; a cut download resumes where it stopped when the
+  /// host supports HTTP ranges.
   ModelProvider.download(
     this.manifest, {
     List<String>? hosts,
@@ -455,7 +456,11 @@ abstract class ModelProvider {
 
   /// Removes the cached copies of this package's own model files, and any
   /// partial download of them: one left by a crash, and one kept so that a
-  /// download can continue after a restart (with its record).
+  /// download can continue after a restart (with its record and claims),
+  /// except a part that a running download still holds. On Windows, when no
+  /// `cacheDirectory:` was passed, this also removes the package's own model
+  /// files that earlier releases cached under the roaming AppData (and any
+  /// folders they leave empty).
   ///
   /// Nothing else is ever deleted: not the other files of a folder passed
   /// as `cacheDirectory:` (it may be the app's own folder), not the files

@@ -8,7 +8,7 @@
 /// import 'dart:io';
 ///
 /// import 'package:flutter_litert/model_loading_cli.dart';
-/// import 'package:my_detection/src/my_detection_model_manifest.dart';
+/// import 'package:my_detection/src/model_loading/my_detection_model_manifest.dart';
 ///
 /// Future<void> main(List<String> arguments) async {
 ///   exitCode = await runModelCli(arguments, myDetectionModelManifest);

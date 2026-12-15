@@ -20,7 +20,8 @@ import 'model_usage_scanner.dart';
 /// were downloaded, which is what the command is for.
 const int cliExitOk = 0;
 
-/// Exit code: a file failed, or `--auto` found no use of the package.
+/// Exit code: a file failed, there is no `lib/` folder, an output folder
+/// could not be created, or `--auto` found no use of the package.
 const int cliExitFailure = 1;
 
 /// Exit code: invalid arguments.

@@ -868,9 +868,10 @@ class ModelCache {
     }
   }
 
-  /// The folder caches used on Windows before 4.5.0 (`path_provider`'s
-  /// application support folder, under the roaming AppData), or null on
-  /// other platforms. Replaceable in tests.
+  /// The folder a package's earlier releases cached in on Windows (with
+  /// their own copy of the core, through `path_provider`'s application
+  /// support folder under the roaming AppData), or null on other platforms.
+  /// Replaceable in tests.
   static String? Function() legacyFolder = _windowsLegacyFolder;
 
   static String? _windowsLegacyFolder() {
