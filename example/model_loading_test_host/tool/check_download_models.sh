@@ -58,7 +58,13 @@ cli --models demo_small.bin --out "$out/corrupt" --no-pubspec \
 cat "$log"
 test "$status" -eq 1
 grep -q "wrong SHA-256" "$log"
-test "$(count "$out/corrupt")" -eq 0
+# No file at all: neither the model nor the part file it was downloaded into.
+left=$(if [ -d "$out/corrupt" ]; then find "$out/corrupt" -type f; fi)
+if [ -n "$left" ]; then
+  echo "The failed download left files behind:"
+  echo "$left"
+  exit 1
+fi
 
 echo "== an unknown file: exit code 64"
 status=0
