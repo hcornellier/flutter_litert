@@ -68,14 +68,10 @@ on:
       - 'scripts/gradle_not_found.sh'
       - 'scripts/ios_simulator_launch/**'
       - 'scripts/use_local_coreml_xcframework.sh'
-      # The plugin's native build files, which the host app builds on every
-      # platform.
-      - 'android/**'
-      - 'ios/**'
-      - 'linux/**'
-      - 'macos/**'
-      - 'windows/**'
-      - 'src/**'
+      # The plugin's native build folders are left out on purpose: the host
+      # app builds them, but flutter-ci.yml already builds them on every
+      # platform for every pull request, and listing them here would start
+      # these jobs too for any native change.
       # Last, so that it applies to every folder above: a change made only
       # of Markdown files starts no run.
       - '!**.md'
