@@ -189,6 +189,128 @@ void main() {
       expect(sink.takeBytes(), bytes);
     });
   });
+
+  group('a host that refuses requests with a Range header', () {
+    for (final status in [403, 400]) {
+      test('$status after a cut: the whole file is asked for', () async {
+        var plain = 0;
+        final fetcher = ScriptedFetcher((uri, start) {
+          if (start > 0) return statusResponse(status);
+          return plain++ == 0
+              ? cutBody(bytes, 0, 1000)
+              : fakeResponse(bytes, 200);
+        });
+        final sink = MemoryModelSink();
+        final resumed = <int>[];
+        // One attempt: the refused request must not be it.
+        final waits = await retryWaitsOf(
+          () => downloader(
+            fetcher,
+            attemptsPerHost: 1,
+          ).fetchInto(file, [a], sink, onResume: resumed.add),
+        );
+        expect(fetcher.requests, [
+          'a.example 0',
+          'a.example 1000',
+          'a.example 0',
+        ]);
+        // The wait before the resume; none before the plain request.
+        expect(waits, [hour]);
+        expect(resumed, isEmpty);
+        expect(sink.takeBytes(), bytes);
+      });
+
+      test('$status after a restart: the whole file is asked for', () async {
+        final fetcher = ScriptedFetcher(
+          (uri, start) =>
+              start > 0 ? statusResponse(status) : fakeResponse(bytes, 200),
+        );
+        final (sink, held) = heldFrom(a, 1000);
+        final started = <Uri>[];
+        final waits = await retryWaitsOf(
+          () => downloader(fetcher, attemptsPerHost: 1).fetchInto(
+            file,
+            [a],
+            sink,
+            held: held,
+            onStart: (uri, validator) => started.add(uri),
+          ),
+        );
+        expect(fetcher.requests, ['a.example 1000', 'a.example 0']);
+        expect(waits, isEmpty);
+        expect(started, [a.uri]);
+        expect(sink.takeBytes(), bytes);
+      });
+    }
+
+    test('it is never asked for a part again', () async {
+      var plain = 0;
+      final fetcher = ScriptedFetcher((uri, start) {
+        if (start > 0) return statusResponse(403);
+        return switch (plain++) {
+          0 => cutBody(bytes, 0, 1000),
+          1 => cutBody(bytes, 0, 2000),
+          _ => fakeResponse(bytes, 200),
+        };
+      });
+      final sink = MemoryModelSink();
+      await retryWaitsOf(
+        () =>
+            downloader(fetcher, attemptsPerHost: 1).fetchInto(file, [a], sink),
+      );
+      expect(fetcher.requests, [
+        'a.example 0',
+        'a.example 1000',
+        'a.example 0',
+        // Cut again, further on: a free retry, from zero this time.
+        'a.example 0',
+      ]);
+      expect(sink.takeBytes(), bytes);
+    });
+
+    test('a host that refuses the whole file too keeps the part', () async {
+      final fetcher = ScriptedFetcher(
+        (uri, start) => uri.host == 'a.example'
+            ? statusResponse(403)
+            : throw FakeNetworkException('Connection refused', uri),
+      );
+      final (sink, held) = heldFrom(a, 1000);
+      final (failure, waits) = await failureOf(
+        () => downloader(fetcher).fetchInto(file, [a, b], sink, held: held),
+      );
+      expect(fetcher.requests, [
+        'a.example 1000',
+        'a.example 0',
+        'b.example 0',
+        'b.example 0',
+        'b.example 0',
+      ]);
+      expect(waits, [hour, hour * 2]);
+      expect(failure.attempts.take(2).map((a) => a.statusCode), [403, 403]);
+      expect(
+        failure.attempts.first.detail,
+        'HTTP 403 to a request for bytes 1000-; asking for the whole file '
+        'instead.',
+      );
+      expect(failure.attempts[1].detail, 'HTTP 403.');
+      expect(sink.length, 1000);
+    });
+
+    test('404, 429 and 503 to a resume keep their meaning', () async {
+      for (final (status, asked) in [(404, 1), (429, 3), (503, 3)]) {
+        final fetcher = ScriptedFetcher((uri, start) => statusResponse(status));
+        final (sink, held) = heldFrom(a, 1000);
+        final (failure, _) = await failureOf(
+          () => downloader(fetcher).fetchInto(file, [a], sink, held: held),
+        );
+        expect(fetcher.requests, [
+          for (var i = 0; i < asked; i++) 'a.example 1000',
+        ], reason: 'HTTP $status');
+        expect(failure.attempts, hasLength(asked));
+        expect(sink.length, 1000);
+      }
+    });
+  });
 }
 
 /// A [ModelRangeFetcher] whose every GET is answered by [handler], which

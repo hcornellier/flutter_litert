@@ -178,6 +178,19 @@ void main() {
       expect(server.sent, size);
     });
 
+    for (final status in [403, 400]) {
+      test('a host that answers $status to a range sends it whole', () async {
+        await abandonAt(half);
+        server.rangeStatus = status;
+        // attemptsPerHost: 1, so the refused request is not an attempt.
+        final path = await models().loadFile(bigName);
+        await expectVerified(path);
+        expect(server.requests, ['bytes=$half- if-range="v1"', '- -']);
+        expect(server.statuses, [status, 200]);
+        expect(server.sent, size);
+      });
+    }
+
     test('a corrupt part fails the SHA-256 and downloads once more', () async {
       final bytes = syntheticBytes(0, half)..[1000] ^= 0xff;
       leavePart(bytes);
@@ -404,6 +417,10 @@ class ResumeServer {
 
   String? etag;
   bool honourRange = true;
+
+  /// The status of the answer to every request with a `Range` header, or
+  /// null to serve it.
+  int? rangeStatus;
   int? cutAt;
   bool downAfterCut = false;
   bool down = false;
@@ -417,6 +434,7 @@ class ResumeServer {
     sent = 0;
     etag = '"v1"';
     honourRange = true;
+    rangeStatus = null;
     cutAt = null;
     downAfterCut = false;
     down = false;
@@ -445,6 +463,13 @@ class ResumeServer {
     if (down) {
       statuses.add(503);
       r.statusCode = 503;
+      await r.close();
+      return;
+    }
+    final refused = rangeStatus;
+    if (range != null && refused != null) {
+      statuses.add(refused);
+      r.statusCode = refused;
       await r.close();
       return;
     }

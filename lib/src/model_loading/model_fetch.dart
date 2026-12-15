@@ -48,7 +48,10 @@ class ModelDownloader {
   /// is a [ModelRangeFetcher] (the built-in ones are), the next attempt asks
   /// for the rest only. Such an attempt does not use up one of
   /// [attemptsPerHost], up to [maxResumesPerHost] times per source, so a
-  /// link that drops every few minutes still finishes a large file.
+  /// link that drops every few minutes still finishes a large file. A source
+  /// that refuses the request for the rest with a client error (400, 403,
+  /// ...; not 404, 408, 416 or 429) is asked for the whole file instead,
+  /// at once and without using up an attempt, and never for a part again.
   ModelDownloader({
     ModelFetcher? fetcher,
     this.attemptsPerHost = 3,
@@ -131,7 +134,10 @@ class ModelDownloader {
   /// is a [ModelRangeFetcher], the next attempt at the same source asks for
   /// the rest only (`Range: bytes=<received>-`) and the hash continues. A
   /// server that answers 200 instead restarts the file from zero; so does a
-  /// wrong SHA-256. [onResume] receives the offset of every attempt that
+  /// wrong SHA-256. A server that refuses that request with a client error
+  /// other than 404, 408, 416 and 429 may be refusing the `Range` header:
+  /// it is asked once more, for the whole file, and its 200 restarts the
+  /// file. [onResume] receives the offset of every attempt that
   /// continued a file. [onBytes] receives the bytes held so far.
   ///
   /// With [held], [sink] already holds the first bytes of the file from an
@@ -210,8 +216,11 @@ class ModelDownloader {
       }
       var resumes = 0;
       var progressed = false;
+      var immediate = false;
       for (var attempt = 1; attempt <= attemptsPerHost; attempt++) {
-        if (progressed) {
+        if (immediate) {
+          immediate = false;
+        } else if (progressed) {
           await Future<void>.delayed(retryDelay);
         } else if (attempt > 1) {
           await Future<void>.delayed(retryDelay * (1 << (attempt - 2)));
@@ -251,6 +260,13 @@ class ModelDownloader {
           await sink.reset();
         } on _Failed catch (failed) {
           attempts.add(failed.attempt);
+          if (failed.plainNext) {
+            // The source refused the range, not yet the file: the request
+            // for the whole file follows at once and is the attempt.
+            attempt--;
+            immediate = true;
+            continue;
+          }
           if (!failed.retryable) break;
           // A resume is free only when this attempt added bytes of this
           // source. A source that is still stale sent none: the bytes in
@@ -302,7 +318,7 @@ class ModelDownloader {
         ..stale = false;
     }
 
-    final offset = state.stale ? 0 : sink.length;
+    final offset = state.stale || state.plain ? 0 : sink.length;
     if (offset == 0) state.hash = ModelSha256();
     final ranged = fetcher is ModelRangeFetcher && offset > 0 ? fetcher : null;
     final ModelFetchResponse response;
@@ -341,6 +357,19 @@ class ModelDownloader {
       // 416 because the server's file changed): start the file again.
       final badRange = status == 206 || status == 416;
       if (badRange) await restart();
+      // A client error to a request with a Range header may be about that
+      // header (a host or proxy that forbids ranges): the whole file is
+      // asked for next. Not for 404, which a plain request gets too, nor
+      // for 408 and 429, which are retried as they are.
+      final refusedRange =
+          ranged != null &&
+          !badRange &&
+          status >= 400 &&
+          status < 500 &&
+          status != 404 &&
+          status != 408 &&
+          status != 429;
+      if (refusedRange) state.plain = true;
       final retryable =
           status == 408 || status == 429 || status >= 500 || badRange;
       throw _Failed(
@@ -353,10 +382,14 @@ class ModelDownloader {
               : badRange
               ? 'HTTP $status to a request for bytes $offset- (expected a '
                     '206 from $offset); starting the file again.'
+              : refusedRange
+              ? 'HTTP $status to a request for bytes $offset-; asking for '
+                    'the whole file instead.'
               : 'HTTP $status.',
           status,
         ),
         retryable: retryable,
+        plainNext: refusedRange,
       );
     }
     if (continues) {
@@ -567,6 +600,10 @@ class _Progress {
   /// Whether the held bytes are not this source's: the next answer starts
   /// the file from zero.
   bool stale = false;
+
+  /// Whether this source refused a request with a `Range` header: it is
+  /// asked for the whole file from then on.
+  bool plain = false;
 }
 
 class _SinkFailed implements Exception {
@@ -581,8 +618,12 @@ class _TooLong implements Exception {
 }
 
 class _Failed implements Exception {
-  const _Failed(this.attempt, {this.retryable = true});
+  const _Failed(this.attempt, {this.retryable = true, this.plainNext = false});
 
   final ModelAttempt attempt;
   final bool retryable;
+
+  /// Whether the same source is to be asked for the whole file at once,
+  /// without this failure using up an attempt.
+  final bool plainNext;
 }

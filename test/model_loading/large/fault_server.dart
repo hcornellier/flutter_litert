@@ -65,6 +65,8 @@ class FaultServer {
   ///   a 206 whose `Content-Range` starts at 0.
   /// - `range416`: the first request is cut at half; a resumed request gets
   ///   416.
+  /// - `refuserange<status>`: the first request is cut at half; a request
+  ///   with a `Range` header gets that status (403, 400, ...).
   /// - `slowheaders<ms>`: the headers come after ms milliseconds.
   /// - `stallbody<ms>`: a tenth of the file, then ms milliseconds of
   ///   silence, then the rest (first request only).
@@ -102,6 +104,11 @@ class FaultServer {
       await r.close();
       return;
     }
+    if (start > 0 && mode.startsWith('refuserange')) {
+      r.statusCode = int.parse(mode.substring(11));
+      await r.close();
+      return;
+    }
     if (start >= size && start > 0) {
       r.statusCode = 416;
       r.headers.set('Content-Range', 'bytes */$size');
@@ -124,7 +131,8 @@ class FaultServer {
     if ((mode == 'drop50once' ||
             mode == 'norangedrop50once' ||
             mode == 'badrange' ||
-            mode == 'range416') &&
+            mode == 'range416' ||
+            mode.startsWith('refuserange')) &&
         first) {
       cutAt = size ~/ 2;
     }

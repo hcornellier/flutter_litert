@@ -317,6 +317,29 @@ void main() {
       expect(server.requests, hasLength(3));
     });
 
+    for (final status in [403, 400]) {
+      test('a $status to a resume asks for the whole file instead', () async {
+        const size = 2 << 20;
+        final mode = 'refuserange$status';
+        final models = BigModels.download(
+          size,
+          hosts: [server.host(mode, size)],
+          cacheDirectory: cacheDirectory,
+          // The refused request is not the attempt: the one after it is.
+          attemptsPerHost: 1,
+        );
+        final path = await models.loadFile(bigName);
+        expect(await File(path).readAsBytes(), syntheticBytes(0, size));
+        expect(server.requests, [
+          '$mode/$size/$bigName -',
+          '$mode/$size/$bigName bytes=${size ~/ 2}-',
+          '$mode/$size/$bigName -',
+        ]);
+        expect(sent(mode, size), size + size ~/ 2);
+        expect(folder().where((f) => f.contains('.part')), isEmpty);
+      });
+    }
+
     test('the CLI downloader resumes too (1.0x)', () async {
       const size = 2 << 20;
       final file = bigManifest(size).require(bigName);
