@@ -227,7 +227,7 @@ void main() {
         await newCache().delete('a.bin');
         restoreDelete();
         expect(await keys(), hasLength(all.length - after + 1));
-        expect(await newCache().read('a.bin'), isNull);
+        expect(await newCache().read('a.bin'), after == 0 ? bytes : isNull);
         await newCache().clear(['a.bin']);
         expect(await keys(), ['b.bin']);
         await newCache().clear(['b.bin']);
