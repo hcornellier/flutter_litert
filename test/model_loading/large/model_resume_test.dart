@@ -4,9 +4,11 @@ library;
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:flutter_litert/model_loading.dart';
+import 'package:flutter_litert/src/model_loading/model_cache_io.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'fault_server.dart';
@@ -359,11 +361,29 @@ void main() {
     test(
       'a part another isolate of this process holds is left alone',
       () async {
-        leavePart(syntheticBytes(0, half), owner: '$pid 12345');
-        final path = await models().loadFile(bigName);
-        expect(await File(path).readAsBytes(), syntheticBytes(0, size));
-        expect(server.requests, ['- -']);
-        expect(File(sep(partName)).lengthSync(), half);
+        leavePart(syntheticBytes(0, half));
+        final fromIsolate = ReceivePort();
+        final events = StreamIterator<Object?>(fromIsolate);
+        await Isolate.spawn(_holdPartInIsolate, (
+          toMain: fromIsolate.sendPort,
+          cacheDirectory: cacheDirectory,
+          fileName: bigName,
+          sha: sha,
+          size: size,
+        ));
+        expect(await events.moveNext(), isTrue);
+        final reply = events.current! as ({bool held, SendPort release});
+        expect(reply.held, isTrue);
+        try {
+          final path = await models().loadFile(bigName);
+          expect(await File(path).readAsBytes(), syntheticBytes(0, size));
+          expect(server.requests, ['- -']);
+          expect(File(sep(partName)).lengthSync(), half);
+        } finally {
+          reply.release.send('release');
+          await events.moveNext();
+          await events.cancel();
+        }
       },
     );
   });
@@ -583,4 +603,32 @@ class ResumeServer {
       socket.destroy();
     }
   }
+}
+
+Future<void> _holdPartInIsolate(
+  ({
+    SendPort toMain,
+    String cacheDirectory,
+    String fileName,
+    String sha,
+    int size,
+  })
+  args,
+) async {
+  final inbox = ReceivePort();
+  final cache = ModelCache(
+    packageName: 'big_pkg',
+    releaseTag: 'models-big',
+    directory: args.cacheDirectory,
+  );
+  final held = await cache.openResumablePart(
+    args.fileName,
+    sha256: args.sha,
+    size: args.size,
+  );
+  args.toMain.send((held: held != null, release: inbox.sendPort));
+  await inbox.first;
+  await held?.keep();
+  args.toMain.send('released');
+  inbox.close();
 }
