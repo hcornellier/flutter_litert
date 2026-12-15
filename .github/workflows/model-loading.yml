@@ -10,7 +10,9 @@ name: model loading
 # (example/model_loading_test_host/README.md), so no job depends on another
 # host. Before each app build, `dart run demo_models:download_models` bundles
 # what the app code uses (mode A; the web job bundles one chosen file, mode
-# B), and the test then runs every other mode inside the app.
+# B), and the test then runs every other mode inside the app. The bundled
+# files are never cached between runs: tool/bundle_models.sh starts from an
+# empty folder and checks that the command downloaded every one of them.
 #
 # It runs on a pull request that touches these libraries, their tests or the
 # host. To run it several times in a row on every runner kind, which is how a
@@ -73,7 +75,6 @@ concurrency:
 env:
   FLUTTER_VERSION: '3.50.0'
   HOST: example/model_loading_test_host
-  MODELS: example/model_loading_test_host/assets/demo_models/models
   # The real model of the large model check: Parakeet TDT 0.6B v3 (LiteRT,
   # int8), pinned to one revision.
   REAL_MODEL_NAME: parakeet_tdt_0.6b_v3_5s_i8.tflite
@@ -258,20 +259,10 @@ jobs:
         run: |
           (cd "$HOST/demo_models" && flutter pub get)
           (cd "$HOST" && flutter pub get)
-      - name: Cache the bundled demo models
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        with:
-          path: ${{ env.MODELS }}
-          key: demo-models-auto-${{ hashFiles('example/model_loading_test_host/demo_models/lib/src/demo_model_manifest.dart') }}
       - name: Bundle the models the app uses (mode A)
         timeout-minutes: 15
         working-directory: ${{ env.HOST }}
-        run: |
-          bash tool/with_demo_server.sh dart run demo_models:download_models \
-            | tee "$RUNNER_TEMP/download_models.log"
-          grep -q "Bundling 3 file(s): demo_base.bin, demo_extra.bin, demo_small.bin" \
-            "$RUNNER_TEMP/download_models.log"
-          test "$(ls assets/demo_models/models/*.bin | wc -l)" -eq 3
+        run: bash tool/with_demo_server.sh bash tool/bundle_models.sh auto
       - name: Model loading integration test
         timeout-minutes: 25
         working-directory: ${{ env.HOST }}
@@ -328,20 +319,10 @@ jobs:
         run: |
           (cd "$HOST/demo_models" && flutter pub get)
           (cd "$HOST" && flutter pub get)
-      - name: Cache the bundled demo models
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        with:
-          path: ${{ env.MODELS }}
-          key: demo-models-auto-${{ hashFiles('example/model_loading_test_host/demo_models/lib/src/demo_model_manifest.dart') }}
       - name: Bundle the models the app uses (mode A)
         timeout-minutes: 15
         working-directory: ${{ env.HOST }}
-        run: |
-          bash tool/with_demo_server.sh dart run demo_models:download_models \
-            | tee "$RUNNER_TEMP/download_models.log"
-          grep -q "Bundling 3 file(s): demo_base.bin, demo_extra.bin, demo_small.bin" \
-            "$RUNNER_TEMP/download_models.log"
-          test "$(ls assets/demo_models/models/*.bin | wc -l)" -eq 3
+        run: bash tool/with_demo_server.sh bash tool/bundle_models.sh auto
       - name: Model loading integration test
         timeout-minutes: 30
         working-directory: ${{ env.HOST }}
@@ -401,20 +382,10 @@ jobs:
         run: |
           (cd "$HOST/demo_models" && flutter pub get)
           (cd "$HOST" && flutter pub get)
-      - name: Cache the bundled demo models
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        with:
-          path: ${{ env.MODELS }}
-          key: demo-models-auto-${{ hashFiles('example/model_loading_test_host/demo_models/lib/src/demo_model_manifest.dart') }}
       - name: Bundle the models the app uses (mode A)
         timeout-minutes: 15
         working-directory: ${{ env.HOST }}
-        run: |
-          bash tool/with_demo_server.sh dart run demo_models:download_models \
-            | tee "$RUNNER_TEMP/download_models.log"
-          grep -q "Bundling 3 file(s): demo_base.bin, demo_extra.bin, demo_small.bin" \
-            "$RUNNER_TEMP/download_models.log"
-          test "$(ls assets/demo_models/models/*.bin | wc -l)" -eq 3
+        run: bash tool/with_demo_server.sh bash tool/bundle_models.sh auto
       - name: Model loading integration test
         timeout-minutes: 40
         working-directory: ${{ env.HOST }}
@@ -483,20 +454,10 @@ jobs:
         run: |
           ./scripts/use_local_coreml_xcframework.sh \
             "$GITHUB_WORKSPACE/ios/TensorFlowLiteCCoreML.xcframework"
-      - name: Cache the bundled demo models
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        with:
-          path: ${{ env.MODELS }}
-          key: demo-models-auto-${{ hashFiles('example/model_loading_test_host/demo_models/lib/src/demo_model_manifest.dart') }}
       - name: Bundle the models the app uses (mode A)
         timeout-minutes: 15
         working-directory: ${{ env.HOST }}
-        run: |
-          bash tool/with_demo_server.sh dart run demo_models:download_models \
-            | tee "$RUNNER_TEMP/download_models.log"
-          grep -q "Bundling 3 file(s): demo_base.bin, demo_extra.bin, demo_small.bin" \
-            "$RUNNER_TEMP/download_models.log"
-          test "$(ls assets/demo_models/models/*.bin | wc -l)" -eq 3
+        run: bash tool/with_demo_server.sh bash tool/bundle_models.sh auto
       - name: Boot iOS simulator
         timeout-minutes: 15
         run: |
@@ -588,20 +549,10 @@ jobs:
         run: |
           (cd "$HOST/demo_models" && flutter pub get)
           (cd "$HOST" && flutter pub get)
-      - name: Cache the bundled demo models
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        with:
-          path: ${{ env.MODELS }}
-          key: demo-models-auto-${{ hashFiles('example/model_loading_test_host/demo_models/lib/src/demo_model_manifest.dart') }}
       - name: Bundle the models the app uses (mode A)
         timeout-minutes: 15
         working-directory: ${{ env.HOST }}
-        run: |
-          bash tool/with_demo_server.sh dart run demo_models:download_models \
-            | tee "$RUNNER_TEMP/download_models.log"
-          grep -q "Bundling 3 file(s): demo_base.bin, demo_extra.bin, demo_small.bin" \
-            "$RUNNER_TEMP/download_models.log"
-          test "$(ls assets/demo_models/models/*.bin | wc -l)" -eq 3
+        run: bash tool/with_demo_server.sh bash tool/bundle_models.sh auto
       - name: Cache the real model
         if: needs.plan.outputs.real == 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
@@ -676,17 +627,10 @@ jobs:
         run: |
           (cd "$HOST/demo_models" && flutter pub get)
           (cd "$HOST" && flutter pub get)
-      - name: Cache the bundled demo models
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        with:
-          path: ${{ env.MODELS }}
-          key: demo-models-chosen-${{ hashFiles('example/model_loading_test_host/demo_models/lib/src/demo_model_manifest.dart') }}
       - name: Bundle one chosen model (mode B)
         timeout-minutes: 15
         working-directory: ${{ env.HOST }}
-        run: |
-          bash tool/with_demo_server.sh dart run demo_models:download_models --models demo_base.bin
-          test "$(ls assets/demo_models/models/*.bin)" = "assets/demo_models/models/demo_base.bin"
+        run: bash tool/with_demo_server.sh bash tool/bundle_models.sh chosen
       # In a WebDriver-controlled Chrome, in profile mode, as the web jobs of
       # flutter-ci.yml run (ubuntu-24.04 has a chromedriver that matches its
       # Chrome at $CHROMEWEBDRIVER). The page reads the demo files from the
