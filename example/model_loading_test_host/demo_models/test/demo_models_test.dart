@@ -179,6 +179,179 @@ void main() {
       );
     });
 
+    test('cutnow cuts after a quarter, a wait and a second quarter', () async {
+      const name = 'synthetic_100000.bin';
+      final client = HttpClient();
+      addTearDown(client.close);
+      final request = await client.getUrl(Uri.parse('$origin/cutnow/$name'));
+      final response = await request.close();
+      // The bytes received after each chunk.
+      final received = <int>[0];
+      await expectLater(() async {
+        await for (final chunk in response) {
+          received.add(received.last + chunk.length);
+        }
+      }(), throwsA(isA<HttpException>()));
+      expect(received.last, 50000);
+      // The first quarter arrived on its own, cutDelay before the second.
+      expect(received, contains(25000));
+      final rest = await http.get(
+        Uri.parse('$origin/cutnow/$name'),
+        headers: {'Range': 'bytes=50000-'},
+      );
+      expect(rest.statusCode, 206);
+      expect(rest.bodyBytes, syntheticModelBytes(100000).sublist(50000));
+      expect(jsonDecode((await get('/sent')).body), {'/cutnow/$name': 100000});
+    });
+
+    test('noexpose cuts once and exposes no header to a page', () async {
+      const name = 'synthetic_100000.bin';
+      final client = HttpClient();
+      addTearDown(client.close);
+      final request = await client.getUrl(Uri.parse('$origin/noexpose/$name'));
+      final response = await request.close();
+      expect(response.headers.value('access-control-allow-origin'), '*');
+      expect(response.headers.value('access-control-expose-headers'), isNull);
+      await expectLater(response.drain<void>(), throwsA(isA<HttpException>()));
+      final rest = await http.get(
+        Uri.parse('$origin/noexpose/$name'),
+        headers: {'Range': 'bytes=50000-'},
+      );
+      expect(rest.statusCode, 206);
+      expect(rest.headers['content-range'], 'bytes 50000-99999/100000');
+      expect(
+        rest.headers.containsKey('access-control-expose-headers'),
+        isFalse,
+      );
+      expect(rest.bodyBytes, hasLength(50000));
+      // The other hosts expose the two headers the web fetcher reads.
+      expect(
+        (await get('/primary/$name')).headers['access-control-expose-headers'],
+        'Content-Length, Content-Range',
+      );
+    });
+
+    /// The status and `Location` of [path], without following a redirect.
+    Future<(int, String?)> redirectOf(
+      String path, {
+      String? host,
+      String? range,
+    }) async {
+      final client = HttpClient();
+      try {
+        final request = await client.getUrl(Uri.parse('$origin$path'));
+        request.followRedirects = false;
+        if (host != null) request.headers.host = host;
+        if (range != null) request.headers.set('Range', range);
+        final response = await request.close();
+        await response.drain<void>();
+        return (response.statusCode, response.headers.value('location'));
+      } finally {
+        client.close();
+      }
+    }
+
+    test('redirect answers 302 to the same file on the same origin', () async {
+      const name = 'demo_small.bin';
+      expect(await redirectOf('/redirect/$name'), (302, '/primary/$name'));
+      expect(await redirectOf('/redirect/cutonce/$name', range: 'bytes=5-'), (
+        302,
+        '/cutonce/$name',
+      ));
+      expect(jsonDecode((await get('/requests')).body), {
+        '/redirect/$name': 1,
+        '/redirect/cutonce/$name': 1,
+      });
+      expect(jsonDecode((await get('/ranges')).body), {
+        '/redirect/$name': ['-'],
+        '/redirect/cutonce/$name': ['bytes=5-'],
+      });
+      // A client that follows it gets the file, with the CORS header on
+      // both answers.
+      final file = demoModelManifest.require(name);
+      final response = await get('/redirect/$name');
+      expect(response.statusCode, 200);
+      expect(sha256.convert(response.bodyBytes).toString(), file.sha256);
+      expect((await get('/redirect')).statusCode, 404);
+      expect((await get('/redirect/a/b/$name')).statusCode, 404);
+    });
+
+    test('redirectcross names the other loopback host name', () async {
+      const name = 'demo_small.bin';
+      final port = server.port;
+      expect(await redirectOf('/redirectcross/$name'), (
+        302,
+        'http://localhost:$port/primary/$name',
+      ));
+      expect(await redirectOf('/redirectcross/cutonce/$name'), (
+        302,
+        'http://localhost:$port/cutonce/$name',
+      ));
+      expect(await redirectOf('/redirectcross/$name', host: 'localhost'), (
+        302,
+        'http://127.0.0.1:$port/primary/$name',
+      ));
+    });
+
+    test('preflight requests are counted under OPTIONS <path>', () async {
+      final client = HttpClient();
+      addTearDown(client.close);
+      final request = await client.openUrl(
+        'OPTIONS',
+        Uri.parse('$origin/primary/demo_small.bin'),
+      );
+      final response = await request.close();
+      await response.drain<void>();
+      expect(response.statusCode, 204);
+      expect(response.headers.value('access-control-allow-headers'), 'Range');
+      await get('/primary/demo_small.bin');
+      expect(jsonDecode((await get('/requests')).body), {
+        'OPTIONS /primary/demo_small.bin': 1,
+        '/primary/demo_small.bin': 1,
+      });
+      // A preflight is not a file request.
+      expect(jsonDecode((await get('/ranges')).body), {
+        '/primary/demo_small.bin': ['-'],
+      });
+    });
+
+    test('a file has a strong ETag, and If-Range must name it', () async {
+      final file = demoModelManifest.require('demo_large.bin');
+      final uri = Uri.parse('$origin/primary/${file.name}');
+      final etag = demoModelEtag(file.name, file.sizeBytes);
+      expect(etag, startsWith('"'));
+      final whole = await http.get(uri);
+      expect(whole.headers['etag'], etag);
+
+      final rest = await http.get(
+        uri,
+        headers: {'Range': 'bytes=1000-', 'If-Range': etag},
+      );
+      expect(rest.statusCode, 206);
+      expect(rest.headers['etag'], etag);
+      expect(rest.bodyBytes, whole.bodyBytes.sublist(1000));
+
+      // Another version of the file: the whole file, not the rest of it.
+      final changed = await http.get(
+        uri,
+        headers: {'Range': 'bytes=1000-', 'If-Range': '"another"'},
+      );
+      expect(changed.statusCode, 200);
+      expect(changed.headers.containsKey('content-range'), isFalse);
+      expect(changed.bodyBytes, whole.bodyBytes);
+
+      expect(
+        (await get('/corrupt/${file.name}')).headers['etag'],
+        demoModelEtag(file.name, file.sizeBytes, corrupt: true),
+      );
+      expect(jsonDecode((await get('/ifranges')).body), {
+        '/primary/${file.name}': ['-', etag, '"another"'],
+        '/corrupt/${file.name}': ['-'],
+      });
+      await get('/reset');
+      expect(jsonDecode((await get('/ifranges')).body), isEmpty);
+    });
+
     test('cutalways sends no body', () async {
       final client = HttpClient();
       addTearDown(client.close);

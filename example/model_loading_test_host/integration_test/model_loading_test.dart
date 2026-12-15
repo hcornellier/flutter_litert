@@ -17,8 +17,9 @@ import 'support/files_web.dart' if (dart.library.io) 'support/files_io.dart';
 
 /// flutter_litert's model loading core, end to end on a device or in a
 /// browser: the four modes, the custom loader, the error reasons, the
-/// fallback from one host to the next, and the large-model paths of core
-/// 3.3 (resuming a cut download, loadFile and importFile).
+/// fallback from one host to the next, the large-model paths of core 3.3
+/// (resuming a cut download, loadFile and importFile), and hosts that
+/// redirect or hide `Content-Range`.
 ///
 /// The model files are the generated demo files of the `demo_models`
 /// package, served by its local server (see README.md). Before the app is
@@ -62,7 +63,8 @@ void expectModelBytes(String file, Uint8List bytes) {
   expect(sha256.convert(bytes).toString(), sha256Of(file), reason: file);
 }
 
-/// The file requests the server has seen since the last reset, per path.
+/// The file requests the server has seen since the last reset, per path,
+/// and the preflight requests of a browser under `OPTIONS <path>`.
 Future<Map<String, int>> serverRequests() async {
   final response = await http.get(Uri.parse('$demoModelServer/requests'));
   return (jsonDecode(response.body) as Map).cast<String, int>();
@@ -79,6 +81,23 @@ Future<Map<String, List<String>>> serverRanges() async {
       key as String: (value as List).cast<String>(),
   };
 }
+
+/// The `If-Range` header of every file request since the last reset, per
+/// path.
+Future<Map<String, List<String>>> serverIfRanges() async {
+  final response = await http.get(Uri.parse('$demoModelServer/ifranges'));
+  return {
+    for (final MapEntry(:key, :value)
+        in (jsonDecode(response.body) as Map).entries)
+      key as String: (value as List).cast<String>(),
+  };
+}
+
+/// The `If-Range` header the built-in fetcher of this platform sends with a
+/// request for the rest of [file]: the `ETag` of the first answer on the
+/// native platforms, none in a browser (`-`).
+String ifRangeOf(String file) =>
+    kIsWeb ? '-' : demoModelEtag(file, sizeOf(file));
 
 /// The body bytes the server sent since the last reset, per path.
 Future<Map<String, int>> serverSent() async {
@@ -525,12 +544,43 @@ void main() {
       // Every byte crossed the network once: the resume asked only for the
       // rest.
       expect(await serverSent(), {path: sizeOf(large)});
+      expect(await serverIfRanges(), {
+        path: ['-', ifRangeOf(large)],
+      });
+      // Two requests and nothing else: a browser sends no preflight, neither
+      // for the plain request nor for the one with a Range header.
+      expect(await serverRequests(), {path: 2});
       expect(events.last.fraction, 1.0);
       var previous = 0;
       for (final event in events) {
         expect(event.bytes, greaterThanOrEqualTo(previous));
         previous = event.bytes;
       }
+      final offline = DemoModels.download(fetcher: _NoNetworkFetcher());
+      expectModelBytes(large, await offline.load(large));
+    });
+
+    modelTest('a connection that drops resumes from what arrived', () async {
+      // The host sends a quarter, waits, sends a second quarter and drops
+      // the connection at once, so the last bytes may be lost on the way.
+      final models = DemoModels.download(hosts: ['$demoModelServer/cutnow']);
+      final events = <ModelDownloadProgress>[];
+      await models.download([large], onProgress: events.add);
+      final path = '/cutnow/$large';
+      final size = sizeOf(large);
+      final ranges = (await serverRanges())[path]!;
+      expect(ranges, hasLength(2));
+      expect(ranges.first, '-');
+      final match = RegExp(r'^bytes=(\d+)-$').firstMatch(ranges.last);
+      expect(match, isNotNull, reason: 'the second request: ${ranges.last}');
+      final offset = int.parse(match!.group(1)!);
+      // Something arrived (the first quarter had time to), and never more
+      // than the half that was sent.
+      expect(offset, greaterThan(0));
+      expect(offset, lessThanOrEqualTo(size ~/ 2));
+      // The half that was sent, then exactly what was still missing.
+      expect(await serverSent(), {path: size ~/ 2 + size - offset});
+      expect(events.last.fraction, 1.0);
       final offline = DemoModels.download(fetcher: _NoNetworkFetcher());
       expectModelBytes(large, await offline.load(large));
     });
@@ -592,6 +642,85 @@ void main() {
         throwsUnsupportedError,
       );
     }, skip: filesOnDisk);
+  });
+
+  // What the hosts the README names do: GitHub release assets and Hugging
+  // Face `resolve/` URLs answer every download with a redirect, and a host
+  // need not show a page its `Content-Range`.
+  group('redirects and hidden headers', () {
+    modelTest('a download follows a redirect', () async {
+      final models = DemoModels.download(hosts: ['$demoModelServer/redirect']);
+      expectModelBytes(small, await models.load(small));
+      expect(await serverRequests(), {
+        '/redirect/$small': 1,
+        '/primary/$small': 1,
+      });
+      expect(await models.isAvailable(small), isTrue);
+    });
+
+    modelTest('a cut download resumes through a redirect', () async {
+      final models = DemoModels.download(
+        hosts: ['$demoModelServer/redirect/cutonce'],
+      );
+      await models.download([large]);
+      final first = '/redirect/cutonce/$large';
+      final last = '/cutonce/$large';
+      // The request for the rest goes to the same URL again, and the
+      // redirect passes its Range (and If-Range) on.
+      final rest = 'bytes=${sizeOf(large) ~/ 2}-';
+      expect(await serverRanges(), {
+        first: ['-', rest],
+        last: ['-', rest],
+      });
+      expect(await serverIfRanges(), {
+        first: ['-', ifRangeOf(large)],
+        last: ['-', ifRangeOf(large)],
+      });
+      expect(await serverSent(), {last: sizeOf(large)});
+      expect(await serverRequests(), {first: 2, last: 2});
+      final offline = DemoModels.download(fetcher: _NoNetworkFetcher());
+      expectModelBytes(large, await offline.load(large));
+    });
+
+    // From 127.0.0.1 to localhost on the same port: another origin for a
+    // browser, which then checks the CORS headers of both answers. The
+    // native fetcher's redirect to another origin is a unit test
+    // (test/model_loading/large/model_redirect_test.dart).
+    modelTest('a cut download resumes through a redirect to another '
+        'origin', () async {
+      final models = DemoModels.download(
+        hosts: ['$demoModelServer/redirectcross/cutonce'],
+      );
+      await models.download([large]);
+      final first = '/redirectcross/cutonce/$large';
+      final last = '/cutonce/$large';
+      final rest = 'bytes=${sizeOf(large) ~/ 2}-';
+      expect(await serverRanges(), {
+        first: ['-', rest],
+        last: ['-', rest],
+      });
+      expect(await serverSent(), {last: sizeOf(large)});
+      expect(await serverRequests(), {first: 2, last: 2});
+      final offline = DemoModels.download(fetcher: _NoNetworkFetcher());
+      expectModelBytes(large, await offline.load(large));
+    }, skip: !kIsWeb);
+
+    // Without Access-Control-Expose-Headers a page cannot read
+    // Content-Range: the 206 is taken as the rest of the file by its
+    // length. A native fetcher reads every header, so this is the web's.
+    modelTest('a cut download resumes on a host that hides '
+        'Content-Range', () async {
+      final models = DemoModels.download(hosts: ['$demoModelServer/noexpose']);
+      await models.download([large]);
+      final path = '/noexpose/$large';
+      expect(await serverRanges(), {
+        path: ['-', 'bytes=${sizeOf(large) ~/ 2}-'],
+      });
+      expect(await serverSent(), {path: sizeOf(large)});
+      expect(await serverRequests(), {path: 2});
+      final offline = DemoModels.download(fetcher: _NoNetworkFetcher());
+      expectModelBytes(large, await offline.load(large));
+    }, skip: !kIsWeb);
   });
 }
 

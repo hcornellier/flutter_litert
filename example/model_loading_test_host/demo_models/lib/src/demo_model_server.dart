@@ -6,6 +6,12 @@
 ///
 /// - `/primary/<file>`, `/mirror/<file>`: the right bytes. A request with
 ///   `Range: bytes=n-` gets the rest of the file (206).
+/// - `/redirect/<file>`: a 302 to `/primary/<file>`;
+///   `/redirect/<behaviour>/<file>`: a 302 to `/<behaviour>/<file>`. The
+///   `Location` is a path, so the redirect stays on the same origin.
+/// - `/redirectcross/<file>`, `/redirectcross/<behaviour>/<file>`: the same
+///   redirects, to another origin: the host name `localhost` when the
+///   request named `127.0.0.1`, and `127.0.0.1` otherwise, on the same port.
 /// - `/missing/<file>`: 404.
 /// - `/corrupt/<file>`: wrong bytes of the right length.
 /// - `/flaky/<file>`: 503 for the first two requests of a file, then the
@@ -15,12 +21,21 @@
 /// - `/cutonce/<file>`: like primary, but the first request of a file is
 ///   cut halfway through the body, [DemoModelServer.cutDelay] after its
 ///   last bytes.
+/// - `/cutnow/<file>`: like primary, but the first request of a file gets
+///   a quarter of the body, [DemoModelServer.cutDelay] later a second
+///   quarter, and is cut right after it, as a connection that drops: the
+///   client may not have kept all of the last bytes.
+/// - `/noexpose/<file>`: like cutonce, without
+///   `Access-Control-Expose-Headers`, as a host that hides `Content-Range`
+///   from a browser page.
 /// - `/cutalways/<file>`: every request is cut right after its headers.
 /// - `/unpaced/<file>`: like primary, but never slowed down to
 ///   [DemoModelServer.realBytesPerSecond].
-/// - `/requests`: the number of file requests per path, as JSON.
+/// - `/requests`: the number of file requests per path, and of preflight
+///   (`OPTIONS`) requests under `OPTIONS <path>`, as JSON.
 /// - `/ranges`: the `Range` header of every file request per path, `-` for
 ///   none, as JSON.
+/// - `/ifranges`: the same for the `If-Range` header.
 /// - `/sent`: the body bytes sent per path, as JSON.
 /// - `/reset`: forgets the counts and the flaky and cut state.
 /// - `/health`: `ok`.
@@ -30,6 +45,10 @@
 /// ([syntheticModelBytes]) and, when the server was given a
 /// [DemoModelServer.realModel], that file under its own name, read from
 /// disk in chunks, at most [DemoModelServer.realBytesPerSecond] when set.
+///
+/// Every answer with the bytes of a file carries a strong `ETag`
+/// ([demoModelEtag]). A `Range` request whose `If-Range` is not that tag
+/// gets the whole file (200), as from a host whose file changed.
 library;
 
 import 'dart:convert';
@@ -78,11 +97,13 @@ class DemoModelServer {
   /// for as fast as the connection goes.
   final int? realBytesPerSecond;
 
-  /// How long a cut connection stays open after its last bytes.
+  /// How long a cutonce or noexpose connection stays open after its last
+  /// bytes, and how long a cutnow connection waits before its last quarter.
   static const Duration cutDelay = Duration(seconds: 1);
 
   final Map<String, int> _requests = {};
   final Map<String, List<String>> _ranges = {};
+  final Map<String, List<String>> _ifRanges = {};
   final Map<String, int> _sent = {};
   final Set<String> _cut = {};
   final Map<int, Uint8List> _synthetic = {};
@@ -100,17 +121,24 @@ class DemoModelServer {
     final behaviour = segments.isEmpty ? '' : segments.first;
     if (behaviour != 'nocors') {
       response.headers.set('Access-Control-Allow-Origin', '*');
-      response.headers.set(
-        'Access-Control-Expose-Headers',
-        'Content-Length, Content-Range',
-      );
+      if (behaviour != 'noexpose') {
+        response.headers.set(
+          'Access-Control-Expose-Headers',
+          'Content-Length, Content-Range',
+        );
+      }
     }
     response.headers.set('Cache-Control', 'no-store');
     try {
       if (request.method == 'OPTIONS') {
+        final key = 'OPTIONS ${request.uri.path}';
+        _requests[key] = (_requests[key] ?? 0) + 1;
         response.headers.set('Access-Control-Allow-Methods', 'GET, OPTIONS');
         response.headers.set('Access-Control-Allow-Headers', 'Range');
         response.statusCode = HttpStatus.noContent;
+      } else if ((behaviour == 'redirect' || behaviour == 'redirectcross') &&
+          (segments.length == 2 || segments.length == 3)) {
+        _redirect(request, cross: behaviour == 'redirectcross');
       } else if (segments.length == 1) {
         switch (behaviour) {
           case 'health':
@@ -121,12 +149,16 @@ class DemoModelServer {
           case 'ranges':
             response.headers.contentType = ContentType.json;
             response.write(jsonEncode(_ranges));
+          case 'ifranges':
+            response.headers.contentType = ContentType.json;
+            response.write(jsonEncode(_ifRanges));
           case 'sent':
             response.headers.contentType = ContentType.json;
             response.write(jsonEncode(_sent));
           case 'reset':
             _requests.clear();
             _ranges.clear();
+            _ifRanges.clear();
             _sent.clear();
             _cut.clear();
             response.write('ok');
@@ -153,6 +185,38 @@ class DemoModelServer {
     }
   }
 
+  /// Counts a request for [path] and records its `Range` and `If-Range`
+  /// headers; returns the count.
+  int _record(HttpRequest request, String path) {
+    final headers = request.headers;
+    (_ranges[path] ??= []).add(headers.value(HttpHeaders.rangeHeader) ?? '-');
+    (_ifRanges[path] ??= []).add(
+      headers.value(HttpHeaders.ifRangeHeader) ?? '-',
+    );
+    return _requests[path] = (_requests[path] ?? 0) + 1;
+  }
+
+  /// Answers `/redirect/[<behaviour>/]<file>` with a 302 to the same file
+  /// under that behaviour (primary when it names none), on another origin
+  /// when [cross].
+  void _redirect(HttpRequest request, {required bool cross}) {
+    final path = request.uri.path;
+    _record(request, path);
+    final rest = path.substring(path.indexOf('/', 1));
+    final target = request.uri.pathSegments.length == 3
+        ? rest
+        : '/primary$rest';
+    final host = request.headers.host == 'localhost'
+        ? '127.0.0.1'
+        : 'localhost';
+    request.response
+      ..statusCode = HttpStatus.found
+      ..headers.set(
+        HttpHeaders.locationHeader,
+        cross ? 'http://$host:${request.headers.port ?? port}$target' : target,
+      );
+  }
+
   /// Serves a file request; true when it wrote the whole answer itself.
   Future<bool> _serveFile(
     HttpRequest request,
@@ -161,9 +225,9 @@ class DemoModelServer {
   ) async {
     final response = request.response;
     final path = request.uri.path;
-    final count = _requests[path] = (_requests[path] ?? 0) + 1;
+    final count = _record(request, path);
     final rangeHeader = request.headers.value(HttpHeaders.rangeHeader);
-    (_ranges[path] ??= []).add(rangeHeader ?? '-');
+    final ifRange = request.headers.value(HttpHeaders.ifRangeHeader);
     const serving = {
       'primary',
       'mirror',
@@ -171,6 +235,8 @@ class DemoModelServer {
       'flaky',
       'nocors',
       'cutonce',
+      'cutnow',
+      'noexpose',
       'cutalways',
       'unpaced',
     };
@@ -187,7 +253,10 @@ class DemoModelServer {
       response.statusCode = HttpStatus.serviceUnavailable;
       return false;
     }
-    final match = rangeHeader == null
+    final etag = demoModelEtag(name, size, corrupt: behaviour == 'corrupt');
+    // A range of another version of the file (an `If-Range` that is not this
+    // file's tag) gets the whole file.
+    final match = rangeHeader == null || (ifRange != null && ifRange != etag)
         ? null
         : RegExp(r'^bytes=(\d+)-$').firstMatch(rangeHeader);
     final start = match == null ? 0 : int.parse(match.group(1)!);
@@ -197,6 +266,7 @@ class DemoModelServer {
       return false;
     }
     response.headers.contentType = ContentType.binary;
+    response.headers.set(HttpHeaders.etagHeader, etag);
     if (start > 0) {
       response.statusCode = HttpStatus.partialContent;
       response.headers.set('Content-Range', 'bytes $start-${size - 1}/$size');
@@ -204,8 +274,14 @@ class DemoModelServer {
     response.contentLength = size - start;
 
     var end = size;
+    // Where a cut request waits for [cutDelay] before it goes on.
+    int? pauseAt;
     if (behaviour == 'cutalways') end = start;
-    if (behaviour == 'cutonce' && _cut.add(path)) end = size ~/ 2;
+    const cutOnce = {'cutonce', 'cutnow', 'noexpose'};
+    if (cutOnce.contains(behaviour) && _cut.add(path)) {
+      end = size ~/ 2;
+      pauseAt = behaviour == 'cutnow' ? size ~/ 4 : end;
+    }
 
     Future<Uint8List> read(int from, int to) async {
       if (isReal) {
@@ -256,18 +332,23 @@ class DemoModelServer {
     final socket = await response.detachSocket(writeHeaders: true);
     try {
       const chunk = 1 << 20;
-      for (var at = start; at < end; at += chunk) {
-        final stop = at + chunk < end ? at + chunk : end;
+      var at = start;
+      while (at < end) {
+        var stop = at + chunk < end ? at + chunk : end;
+        if (pauseAt != null && at < pauseAt && stop > pauseAt) stop = pauseAt;
         socket.add(await read(at, stop));
         _sent[path] = (_sent[path] ?? 0) + (stop - at);
         await socket.flush();
         await pace(stop - start);
+        at = stop;
+        // cutonce and noexpose wait here after the last bytes: a connection
+        // drops some time after they arrived. Chrome discards body bytes it
+        // has received but not yet given to the page when the connection
+        // breaks right after them (in CI the retry then asked for the whole
+        // file again), so the page gets time to read them. cutnow waits
+        // after its first quarter only, and what follows may be lost.
+        if (at == pauseAt) await Future<void>.delayed(cutDelay);
       }
-      // A connection drops some time after its last bytes arrived. Chrome
-      // discards body bytes it has received but not yet given to the page
-      // when the connection breaks right after them (in CI the retry then
-      // asked for the whole file again), so the page gets time to read them.
-      if (end > start) await Future<void>.delayed(cutDelay);
     } finally {
       socket.destroy();
     }

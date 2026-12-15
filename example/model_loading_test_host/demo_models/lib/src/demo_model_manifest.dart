@@ -15,6 +15,12 @@ const int demoModelPort = 47123;
 /// The base URL of the local server.
 const String demoModelServer = 'http://127.0.0.1:$demoModelPort';
 
+/// The strong `ETag` the local server sends with the file [name] of
+/// [sizeBytes] bytes (another one with the wrong bytes of its `/corrupt`
+/// host).
+String demoModelEtag(String name, int sizeBytes, {bool corrupt = false}) =>
+    '"${corrupt ? 'corrupt-' : ''}$name-$sizeBytes"';
+
 const _primary = ModelHost(
   id: 'primary',
   label: 'Primary',
