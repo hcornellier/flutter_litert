@@ -12,8 +12,10 @@ ModelFetcher createPlatformFetcher(Duration timeout, Duration headerTimeout) =>
 
 /// A GET with the browser's `fetch`. The body is read chunk by chunk with a
 /// stream reader, so progress updates while it arrives. An AbortController
-/// ends the request when the server is silent for longer than [timeout] or
-/// the body subscription is cancelled ([headerTimeout] before the headers).
+/// ends the request when the response headers have not come [headerTimeout]
+/// after it started (the browser does not say when it has connected, so
+/// connecting is part of that wait), when the body is silent for longer
+/// than [timeout], or when the body subscription is cancelled.
 /// The browser follows redirects. [getFrom] sends a `Range` header; the
 /// browser allows it on a cross-origin request without a preflight (it is a
 /// CORS-safelisted header for a single `bytes=<start>-` range).

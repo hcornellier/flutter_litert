@@ -52,11 +52,21 @@ abstract class ModelFetcher {
   /// Lets subclasses be constant.
   const ModelFetcher();
 
-  /// The built-in fetcher of this platform. [timeout] bounds connecting and
-  /// each silence between two chunks; [headerTimeout] (default: [timeout])
-  /// bounds the wait for the response headers. It is a
-  /// [ModelRangeFetcher], so a download that was cut resumes where it
-  /// stopped.
+  /// The built-in fetcher of this platform.
+  ///
+  /// [headerTimeout] (default: [timeout]) is the longest wait for the
+  /// response headers of a GET, counted from the start of the request, so
+  /// connecting is part of it. [timeout] is the longest silence between
+  /// two chunks of the body. On native platforms [timeout] is also the
+  /// longest wait for a connection (name lookup, TCP and TLS), so a host
+  /// that cannot be reached fails after the shorter of the two; a browser
+  /// does not say when it has connected, so on the web only
+  /// [headerTimeout] counts until the headers. A wait that runs out is a
+  /// `TimeoutException`: thrown by [get] before the headers, and the last
+  /// event of the body after them.
+  ///
+  /// It is a [ModelRangeFetcher], so a download that was cut resumes where
+  /// it stopped.
   factory ModelFetcher.platform({
     Duration timeout = const Duration(seconds: 30),
     Duration? headerTimeout,

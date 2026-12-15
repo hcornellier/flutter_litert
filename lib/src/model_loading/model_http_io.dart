@@ -6,18 +6,27 @@ import 'model_http.dart';
 /// The built-in fetcher with `dart:io` (native platforms and the command
 /// line).
 ModelFetcher createPlatformFetcher(Duration timeout, Duration headerTimeout) =>
-    _IoFetcher(headerTimeout);
+    _IoFetcher(timeout, headerTimeout);
 
 /// A GET with `dart:io`'s [HttpClient]: one client per request, closed when
 /// the body ends or is cancelled. The default proxy settings and User-Agent
 /// are kept. Redirects are followed, up to 10; more, or a redirect loop,
 /// is a [ModelRedirectException]. [getFrom] sends a `Range` header, which
 /// redirects keep, and [getFromIfRange] also `If-Range`.
+///
+/// A wait that runs out is a [TimeoutException]: thrown before the
+/// response headers, and the last event of the body after them (the
+/// request is then ended).
 class _IoFetcher extends ModelFetcher implements ModelValidatingFetcher {
-  const _IoFetcher(this.timeout);
+  const _IoFetcher(this.timeout, this.headerTimeout);
 
-  /// The longest wait for the connection and for the response headers.
+  /// The longest wait for a connection (name lookup, TCP and TLS), and
+  /// the longest silence between two chunks of the body.
   final Duration timeout;
+
+  /// The longest wait for the response headers, counted from the start of
+  /// the request, so with connecting and every redirect.
+  final Duration headerTimeout;
 
   static const int _maxRedirects = 10;
 
@@ -34,11 +43,15 @@ class _IoFetcher extends ModelFetcher implements ModelValidatingFetcher {
     int start,
     String? ifRange,
   ) async {
-    final client = HttpClient()..connectionTimeout = timeout;
+    // A connection may take [timeout], but never longer than the whole
+    // wait for the headers.
+    final connect = timeout < headerTimeout ? timeout : headerTimeout;
+    final client = HttpClient()..connectionTimeout = connect;
     final clock = Stopwatch()..start();
     final HttpClientResponse response;
     try {
-      final request = await client.getUrl(uri).timeout(timeout);
+      // The client's own limit does not cover the name lookup.
+      final request = await client.getUrl(uri).timeout(connect);
       request
         ..followRedirects = true
         ..maxRedirects = _maxRedirects;
@@ -46,12 +59,15 @@ class _IoFetcher extends ModelFetcher implements ModelValidatingFetcher {
         request.headers.set(HttpHeaders.rangeHeader, 'bytes=$start-');
         if (ifRange != null) request.headers.set('If-Range', ifRange);
       }
-      response = await request.close().timeout(timeout);
+      final left = headerTimeout - clock.elapsed;
+      response = await request.close().timeout(
+        left > Duration.zero ? left : Duration.zero,
+      );
     } on SocketException catch (e) {
       client.close(force: true);
       // The connection timeout is a timeout, as when the server is silent.
-      if (clock.elapsed >= timeout) {
-        throw TimeoutException('$uri: ${e.message}', timeout);
+      if (clock.elapsed >= connect) {
+        throw TimeoutException('$uri: ${e.message}', connect);
       }
       rethrow;
     } on RedirectException catch (e) {
@@ -75,7 +91,17 @@ class _IoFetcher extends ModelFetcher implements ModelValidatingFetcher {
         headers.value(HttpHeaders.etagHeader),
         headers.value(HttpHeaders.lastModifiedHeader),
       ),
-      body: _body(response, client),
+      // A body that stays silent for [timeout] ends with a timeout; ending
+      // it cancels the response and closes the client. The clock stops
+      // while the reader has the body paused.
+      body: _body(response, client).timeout(
+        timeout,
+        onTimeout: (sink) {
+          sink
+            ..addError(TimeoutException('$uri: the body stalled', timeout))
+            ..close();
+        },
+      ),
     );
   }
 

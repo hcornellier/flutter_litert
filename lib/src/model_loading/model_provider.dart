@@ -49,11 +49,15 @@ abstract class ModelProvider {
   /// performs every HTTP GET (default: [ModelFetcher.platform], `dart:io`
   /// natively and the browser's `fetch` on the web).
   ///
-  /// [timeout] is the longest silence allowed while connecting or between
-  /// two chunks; [headerTimeout] (default: [timeout]) is the longest wait
-  /// for a host's response headers. On the web, [onCacheWriteFailed]
-  /// receives a file the browser refused to store (quota): it is then kept
-  /// in memory for this page only (default: a line in the app's log).
+  /// [headerTimeout] (default: [timeout]) is the longest wait for a host's
+  /// response headers, counted from the start of a request, so connecting
+  /// is part of it; [timeout] is the longest silence after that, between
+  /// two chunks of a file. With the default [fetcher] on native platforms,
+  /// [timeout] is also the longest wait for a connection, so a host that
+  /// cannot be reached fails after the shorter of the two. On the web,
+  /// [onCacheWriteFailed] receives a file the browser refused to store
+  /// (quota): it is then kept in memory for this page only (default: a
+  /// line in the app's log).
   ///
   /// On native platforms a download streams into a `.part` file next to the
   /// cache and is renamed into place once its SHA-256 is verified, so a

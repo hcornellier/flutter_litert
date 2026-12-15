@@ -65,11 +65,14 @@ class ModelDownloader {
   /// are retried after [retryDelay], then twice as long, and so on (1 s, 2 s,
   /// 4 s by default). Any other HTTP status (403, 404, ...) moves to the next
   /// source at once, and so do redirects that do not end (a
-  /// [ModelRedirectException] of the fetcher). [timeout] is the longest
-  /// silence allowed while
-  /// connecting or between two chunks; [headerTimeout] (default: [timeout])
-  /// is the longest wait for the response headers. Every GET goes through
-  /// [fetcher] (default: [ModelFetcher.platform] with both timeouts).
+  /// [ModelRedirectException] of the fetcher).
+  ///
+  /// [headerTimeout] (default: [timeout]) is the longest wait for the
+  /// response headers of a GET, counted from the start of the request, so
+  /// connecting is part of it; [timeout] is the longest silence after
+  /// that, between two chunks of the body. Every GET goes through
+  /// [fetcher] (default: [ModelFetcher.platform] with both timeouts, which
+  /// on native platforms also gives up on a connection after [timeout]).
   ///
   /// When the connection is cut after part of a file arrived and [fetcher]
   /// is a [ModelRangeFetcher] (the built-in ones are), the next attempt asks
@@ -117,10 +120,12 @@ class ModelDownloader {
   /// Attempts per source, including the first.
   final int attemptsPerHost;
 
-  /// Longest silence allowed while connecting or between two chunks.
+  /// Longest silence allowed between two chunks of a body. With the default
+  /// fetcher on native platforms, also the longest wait for a connection.
   final Duration timeout;
 
-  /// Longest wait for the response headers of one GET.
+  /// Longest wait for the response headers of one GET, counted from the
+  /// start of the request (connecting included).
   final Duration headerTimeout;
 
   /// Wait before the first retry at a source; doubled for every further
