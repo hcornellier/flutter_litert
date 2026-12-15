@@ -43,6 +43,24 @@ test_started() {
     grep -v -e ': loading ' -e ': Some tests failed' > /dev/null
 }
 
+# Prints what the log says so far: infra, testfail, pass, or nothing yet. It
+# reads one copy of the log, so that every pattern sees the same lines: read
+# from the growing log itself, a launch failure whose lines arrived between
+# two greps was taken for a failed test.
+classify() {
+  local copy="$1.copy"
+  cp "$1" "$copy" 2>/dev/null || return 0
+  if grep -qaiE "$infra" "$copy"; then
+    # After a test started, the same words mean the app crashed or lost
+    # its connection during a test: a failure of the run, not of the launch.
+    if test_started "$copy"; then echo testfail; else echo infra; fi
+  elif grep -qaiE "$failed" "$copy"; then
+    echo testfail
+  elif grep -qaE "$passed" "$copy"; then
+    echo pass
+  fi
+}
+
 for attempt in $(seq 1 "$max"); do
   log="$temp/ios-${name%.dart}-attempt-$attempt.log"
   rm -f "$log" "$IOS_LAUNCH_GATE_LOG"
@@ -53,26 +71,27 @@ for attempt in $(seq 1 "$max"); do
   verdict=""
   elapsed=0
   while [ "$elapsed" -lt "$attempt_timeout" ]; do
-    if grep -qaiE "$infra" "$log"; then
-      # After a test started, the same words mean the app crashed or lost
-      # its connection during a test: a failure of the run, not of the launch.
-      if test_started "$log"; then verdict="testfail"; else verdict="infra"; fi
-      break
-    fi
-    if grep -qaiE "$failed" "$log"; then verdict="testfail"; break; fi
-    if grep -qaE "$passed" "$log"; then verdict="pass"; break; fi
+    verdict=$(classify "$log")
+    [ -n "$verdict" ] && break
     kill -0 "$pid" 2>/dev/null || { verdict="exited"; break; }
     sleep "$poll"; elapsed=$((elapsed+poll))
   done
   kill -TERM "$pid" 2>/dev/null; sleep "$grace"; kill -KILL "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
+  # A run that ended between two looks at its log, or timed out: what its
+  # whole log says.
+  if [ -z "$verdict" ] || [ "$verdict" = "exited" ]; then
+    final=$(classify "$log")
+    [ -n "$final" ] && verdict=$final
+  fi
   cat "$log"
   cat "$IOS_LAUNCH_GATE_LOG" 2>/dev/null
   echo "::endgroup::"
   if grep -qaE "$passed" "$log" && ! grep -qaiE "$infra|$failed" "$log"; then verdict="pass"; fi
   if [ "$verdict" = "pass" ]; then echo "passed on attempt $attempt"; exit 0; fi
-  # The run ended ("exited") or timed out ("") without a result: with a test
-  # started that is a failure too. An "infra" verdict was reached before any
-  # test started and stays one, whatever the ended run still printed.
+  # The log of a run that ended ("exited") or timed out ("") says nothing:
+  # with a test started that is a failure too. An "infra" verdict was
+  # reached before any test started and stays one, whatever the ended run
+  # still printed.
   if [ "$verdict" != "infra" ] && test_started "$log"; then verdict="testfail"; fi
   if [ "$verdict" = "testfail" ]; then echo "::error::iOS test failure on attempt $attempt"; exit 1; fi
   echo "::warning::iOS attempt $attempt did not start its tests (${verdict:-timeout}); trying again on a fresh simulator"

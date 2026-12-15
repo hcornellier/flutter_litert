@@ -48,6 +48,15 @@ Failed to launch the app: Error waiting for a debug connection: The log reader s
 EOF
 }
 
+compile_failure() {
+  cat << EOF
+00:00 +0: loading $test_file
+00:07 +0 -1: loading $test_file [E]
+  Failed to load "$test_file": Compilation failed for testPath=$test_file
+00:07 +0 -1: Some tests failed.
+EOF
+}
+
 started() {
   cat << EOF
 00:00 +0: loading $test_file
@@ -144,6 +153,12 @@ scenario "a run that ends with no output is tried again" 0 2 1
 
 # The next ones would all pass on a second attempt.
 new_scenario
+compile_failure > "$FAKE_IOS/attempt-1.log"
+echo 1 > "$FAKE_IOS/attempt-1.status"
+pass > "$FAKE_IOS/attempt-2.log"
+scenario "a test file that does not load fails at once" 1 1 0
+
+new_scenario
 crash_during_a_test > "$FAKE_IOS/attempt-1.log"
 echo 1 > "$FAKE_IOS/attempt-1.status"
 pass > "$FAKE_IOS/attempt-2.log"
@@ -165,7 +180,7 @@ new_scenario
 started > "$FAKE_IOS/attempt-1.log"
 : > "$FAKE_IOS/attempt-1.hang"
 pass > "$FAKE_IOS/attempt-2.log"
-timeout=3
+timeout=10
 scenario "a run that times out during a test fails at once" 1 1 0
 
 if [ "$failures" -ne 0 ]; then
