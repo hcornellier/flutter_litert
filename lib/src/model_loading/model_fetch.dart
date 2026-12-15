@@ -321,16 +321,19 @@ class ModelDownloader {
     final offset = state.stale || state.plain ? 0 : sink.length;
     if (offset == 0) state.hash = ModelSha256();
     final ranged = fetcher is ModelRangeFetcher && offset > 0 ? fetcher : null;
+    Future<ModelFetchResponse>? pending;
     final ModelFetchResponse response;
     try {
-      response =
-          await (ranged is ModelValidatingFetcher
-                  ? ranged.getFromIfRange(uri, offset, state.validator)
-                  : ranged != null
-                  ? ranged.getFrom(uri, offset)
-                  : fetcher.get(uri))
-              .timeout(headerTimeout);
+      pending = ranged is ModelValidatingFetcher
+          ? ranged.getFromIfRange(uri, offset, state.validator)
+          : ranged != null
+          ? ranged.getFrom(uri, offset)
+          : fetcher.get(uri);
+      response = await pending.timeout(headerTimeout);
     } on TimeoutException {
+      // The request is given up, but the fetcher may still be at it: an
+      // answer that comes later is ended, so that its connection closes.
+      unawaited(pending?.then<void>(_abandon, onError: (Object _) {}));
       throw _Failed(
         failure(
           ModelErrorReason.timeout,
@@ -352,7 +355,7 @@ class ModelDownloader {
             (response.rangeStart == null &&
                 response.contentLength == file.sizeBytes - offset));
     if (status != 200 && !continues) {
-      unawaited(response.body.listen(null).cancel().catchError((_) {}));
+      _abandon(response);
       // A range answer that does not continue the file (a wrong offset, or
       // 416 because the server's file changed): start the file again.
       final badRange = status == 206 || status == 416;
@@ -392,25 +395,24 @@ class ModelDownloader {
         plainNext: refusedRange,
       );
     }
-    if (continues) {
-      onResume?.call(offset);
-    } else {
-      if (sink.length > 0) {
-        // The whole file again (no range support, or the server's file
-        // changed since the bytes we hold): drop what we had.
-        await restart();
-      }
-      state.validator = response is ModelValidatedResponse
-          ? response.validator
-          : null;
-      if (onStart != null) {
-        try {
-          await onStart(uri, state.validator);
-        } on Object {
-          unawaited(response.body.listen(null).cancel().catchError((_) {}));
-          rethrow;
+    try {
+      if (continues) {
+        onResume?.call(offset);
+      } else {
+        if (sink.length > 0) {
+          // The whole file again (no range support, or the server's file
+          // changed since the bytes we hold): drop what we had.
+          await restart();
         }
+        state.validator = response is ModelValidatedResponse
+            ? response.validator
+            : null;
+        if (onStart != null) await onStart(uri, state.validator);
       }
+    } on Object {
+      // Nothing will read this answer: end it.
+      _abandon(response);
+      rethrow;
     }
 
     final size = file.sizeBytes;
@@ -463,6 +465,22 @@ class ModelDownloader {
       throw _Failed(
         _cut(failure, sink.length, size, start, 'the body ended early'),
       );
+    }
+  }
+
+  /// Ends the request of a [response] whose body nobody will read:
+  /// cancelling the body is what closes its connection. Errors of the body
+  /// and of the cancelling are dropped.
+  static void _abandon(ModelFetchResponse response) {
+    try {
+      unawaited(
+        response.body
+            .listen(null, onError: (Object _) {})
+            .cancel()
+            .catchError((Object _) {}),
+      );
+    } on Object {
+      // A body that cannot be listened to has nothing left to end.
     }
   }
 

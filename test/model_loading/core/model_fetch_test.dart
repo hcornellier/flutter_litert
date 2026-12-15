@@ -311,6 +311,124 @@ void main() {
       }
     });
   });
+
+  group('an answer nobody reads is ended', () {
+    test('one that comes after the header timeout', () async {
+      final answer = Completer<ModelFetchResponse>();
+      final fetcher = ScriptedFetcher((uri, start) => answer.future);
+      final (failure, _) = await failureOf(
+        () => downloader(
+          fetcher,
+          attemptsPerHost: 1,
+          headerTimeout: const Duration(milliseconds: 20),
+        ).fetchInto(file, [a], MemoryModelSink()),
+      );
+      expect(failure.attempts.single.reason, ModelErrorReason.timeout);
+      final body = TrackedBody();
+      expect(body.listened, isFalse);
+      answer.complete(body.response(200));
+      await pumpEventQueue();
+      expect(body.listened, isTrue);
+      expect(body.cancelled, isTrue);
+    });
+
+    test('a late answer that fails, or whose body fails, is dropped', () async {
+      // An error nobody handles would fail the test.
+      final answers = <Completer<ModelFetchResponse>>[];
+      final fetcher = ScriptedFetcher((uri, start) {
+        answers.add(Completer<ModelFetchResponse>());
+        return answers.last.future;
+      });
+      await failureOf(
+        () => downloader(
+          fetcher,
+          attemptsPerHost: 1,
+          headerTimeout: const Duration(milliseconds: 20),
+        ).fetchInto(file, [a, b], MemoryModelSink()),
+      );
+      expect(answers, hasLength(2));
+      answers[0].completeError(const FakeNetworkException('reset', null));
+      final body = TrackedBody(failOnCancel: true);
+      answers[1].complete(body.response(200));
+      await pumpEventQueue();
+      expect(body.cancelled, isTrue);
+    });
+
+    test('a 200 whose restart of the file fails', () async {
+      final body = TrackedBody();
+      final fetcher = ScriptedFetcher((uri, start) => body.response(200));
+      final (_, held) = heldFrom(a, 1000);
+      final sink = _ResetFailsSink(1000);
+      await expectLater(
+        downloader(fetcher).fetchInto(file, [a], sink, held: held),
+        throwsA(isA<_DiskError>()),
+      );
+      await pumpEventQueue();
+      expect(fetcher.requests, ['a.example 1000']);
+      expect(body.listened, isTrue);
+      expect(body.cancelled, isTrue);
+    });
+
+    test('a 200 whose onStart fails', () async {
+      final body = TrackedBody();
+      final fetcher = ScriptedFetcher((uri, start) => body.response(200));
+      await expectLater(
+        downloader(fetcher).fetchInto(
+          file,
+          [a],
+          MemoryModelSink(),
+          onStart: (uri, validator) => throw const _DiskError(),
+        ),
+        throwsA(isA<_DiskError>()),
+      );
+      await pumpEventQueue();
+      expect(body.cancelled, isTrue);
+    });
+  });
+}
+
+/// What a sink or a record throws when storage fails.
+class _DiskError implements Exception {
+  const _DiskError();
+}
+
+/// A sink that holds [length] bytes and cannot be emptied.
+class _ResetFailsSink implements ModelSink {
+  _ResetFailsSink(this.length);
+
+  @override
+  int length;
+
+  @override
+  Future<void>? add(List<int> chunk) {
+    length += chunk.length;
+    return null;
+  }
+
+  @override
+  Future<void> reset() async => throw const _DiskError();
+}
+
+/// The body of one answer, which never sends anything and records whether
+/// it was listened to and cancelled. With [failOnCancel], cancelling it
+/// fails.
+class TrackedBody {
+  TrackedBody({this.failOnCancel = false});
+
+  final bool failOnCancel;
+  bool listened = false;
+  bool cancelled = false;
+
+  ModelFetchResponse response(int status) => ModelFetchResponse(
+    statusCode: status,
+    body: StreamController<List<int>>(
+      onListen: () => listened = true,
+      onCancel: () {
+        cancelled = true;
+        if (failOnCancel) throw const FakeNetworkException('abort', null);
+      },
+    ).stream,
+  );
 }
 
 /// A [ModelRangeFetcher] whose every GET is answered by [handler], which
