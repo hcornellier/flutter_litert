@@ -12,7 +12,8 @@ import 'yuv_conversion.dart';
 /// at the point of decode, inside their existing detection isolate.
 enum CameraFrameConversion {
   /// 4-channel packed BGRA to 3-channel BGR (camera_desktop 2.x on every
-  /// desktop platform, and 1.x on macOS).
+  /// desktop platform and 1.x on macOS; camera_avfoundation on iOS unless
+  /// `ImageFormatGroup.yuv420` is requested).
   bgra2bgr,
 
   /// 4-channel packed RGBA to 3-channel BGR (camera_desktop 1.x on Linux and
@@ -288,12 +289,24 @@ class CameraFrame {
 /// adding a `camera` dep here or asking every caller to write a plane mapper.
 ///
 /// When [isBgra] is null, a single-plane frame's byte order comes from the
-/// image's `format.raw`: `'BGRA'` selects BGRA, and `'RGBA'` or `'rgba8888'`
-/// selects RGBA. camera_desktop 2.x reports `'BGRA'` on every desktop
-/// platform, camera_desktop 1.x reported `'RGBA'` on Linux and Windows, and
-/// camera_web 0.3.6+ reports `'rgba8888'`. Any other value, including a
-/// missing `format` or a non-string `raw`, falls back to BGRA on macOS and
+/// image's `format.raw`: `'BGRA'` or the integer 1111970369 selects BGRA, and
+/// `'RGBA'` or `'rgba8888'` selects RGBA. camera_desktop 2.x reports `'BGRA'`
+/// on every desktop platform, camera_avfoundation reports 1111970369
+/// (`kCVPixelFormatType_32BGRA`) on iOS, camera_desktop 1.x reported `'RGBA'`
+/// on Linux and Windows, and camera_web 0.3.6+ reports `'rgba8888'`. Any
+/// other value, including a missing `format`, falls back to BGRA on macOS and
 /// RGBA elsewhere. An explicit [isBgra] always wins.
+///
+/// A single plane that reports no `bytesPerPixel` is taken for a 4-channel
+/// plane when its `bytesPerRow` is a multiple of 4 and at least `4 * width`,
+/// and its bytes reach the last pixel
+/// (`bytesPerRow * (height - 1) + 4 * width`). This is the BGRA frame
+/// camera_avfoundation delivers on iOS, by default and for
+/// `ImageFormatGroup.bgra8888`: one plane of `bytesPerRow * height` bytes
+/// with no `bytesPerPixel`. That shape was read from the source of
+/// camera_avfoundation 0.11.1 and has not been run on an iPhone. Any other
+/// single plane without a `bytesPerPixel` returns null, and a plane that
+/// reports one is passed on with it, both as before 4.5.0.
 ///
 /// See [prepareCameraFrame] for parameter semantics.
 CameraFrame? prepareCameraFrameFromImage(
@@ -306,14 +319,28 @@ CameraFrame? prepareCameraFrameFromImage(
   final int width = dyn.width as int;
   final int height = dyn.height as int;
   final Iterable<dynamic> rawPlanes = dyn.planes as Iterable<dynamic>;
-  final planes = <CameraPlane>[
-    for (final dynamic p in rawPlanes)
-      (
-        bytes: p.bytes as Uint8List,
-        rowStride: p.bytesPerRow as int,
-        pixelStride: (p.bytesPerPixel as int?) ?? 1,
-      ),
-  ];
+  final planes = <CameraPlane>[];
+  bool noPixelStride = false;
+  for (final dynamic p in rawPlanes) {
+    final Uint8List bytes = p.bytes as Uint8List;
+    final int rowStride = p.bytesPerRow as int;
+    final int? bytesPerPixel = p.bytesPerPixel as int?;
+    noPixelStride = bytesPerPixel == null;
+    planes.add((
+      bytes: bytes,
+      rowStride: rowStride,
+      pixelStride: bytesPerPixel ?? 1,
+    ));
+  }
+  if (planes.length == 1 &&
+      noPixelStride &&
+      _holdsFourBytePixels(planes[0], width, height)) {
+    planes[0] = (
+      bytes: planes[0].bytes,
+      rowStride: planes[0].rowStride,
+      pixelStride: 4,
+    );
+  }
   return prepareCameraFrame(
     width: width,
     height: height,
@@ -323,7 +350,18 @@ CameraFrame? prepareCameraFrameFromImage(
   );
 }
 
-/// The desktop byte order [prepareCameraFrameFromImage] assumes when the
+/// Whether [plane], the only plane of a [width] x [height] image that reports
+/// no pixel stride, can hold 4 bytes per pixel: its row stride is a whole
+/// number of 4-byte pixels and at least [width] of them, and its bytes reach
+/// the last pixel of the last row.
+bool _holdsFourBytePixels(CameraPlane plane, int width, int height) =>
+    width > 0 &&
+    height > 0 &&
+    plane.rowStride % 4 == 0 &&
+    plane.rowStride >= 4 * width &&
+    plane.bytes.length >= plane.rowStride * (height - 1) + 4 * width;
+
+/// The single-plane byte order [prepareCameraFrameFromImage] assumes when the
 /// caller passes no `isBgra`, read from the image's `format.raw`.
 bool _defaultIsBgra(dynamic cameraImage) {
   Object? raw;
@@ -335,7 +373,9 @@ bool _defaultIsBgra(dynamic cameraImage) {
     // `format` or `raw` falls through to the platform default.
   }
   return switch (raw) {
-    'BGRA' => true,
+    // 1111970369 is kCVPixelFormatType_32BGRA ('BGRA'), what
+    // camera_avfoundation reports for its BGRA frames.
+    'BGRA' || 1111970369 => true,
     'RGBA' || 'rgba8888' => false,
     _ => defaultTargetPlatform == TargetPlatform.macOS,
   };
@@ -368,7 +408,7 @@ bool _defaultIsBgra(dynamic cameraImage) {
 /// `pixelStride` below 4, non-positive width/height for YUV420).
 ///
 /// [isBgra] selects BGRA (default; camera_desktop 2.x on every desktop
-/// platform) vs. RGBA (camera_desktop 1.x on Linux and Windows) for the desktop
+/// platform) vs. RGBA (camera_desktop 1.x on Linux and Windows) for the
 /// single-plane path; it is ignored for YUV input.
 ///
 /// Typical usage:
