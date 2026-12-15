@@ -57,13 +57,14 @@ Future<int> runModelCli(
     return cliExitOk;
   }
 
-  final cwd = _trimSeparators(workingDirectory ?? Directory.current.path);
+  final current = Directory.current.path;
+  final cwd = _absolute(current, workingDirectory ?? current);
   // With --out every file goes there; without it, each file goes to its
   // default folder (a file of another package to that package's folder).
   final outOption = options.out;
-  final outDir = outOption == null ? null : _resolve(cwd, outOption);
+  final outDir = outOption == null ? null : _absolute(cwd, outOption);
   String folderOf(String name) =>
-      outDir ?? _resolve(cwd, manifest.bundledDirectoryOf(name));
+      outDir ?? _absolute(cwd, manifest.bundledDirectoryOf(name));
   // Output names the folder of each file only when files go to several.
   final severalFolders =
       outDir == null && manifest.bundledDirectories.length > 1;
@@ -254,7 +255,7 @@ void _noteUnused(
   List<String> models,
   StringSink out,
 ) {
-  final folder = outDir ?? _resolve(cwd, manifest.bundledDirectory);
+  final folder = outDir ?? _absolute(cwd, manifest.bundledDirectory);
   bool present(String name) =>
       File('$folder${Platform.pathSeparator}$name').existsSync();
   final extra = <String>[];
@@ -268,7 +269,7 @@ void _noteUnused(
     } else if (outDir == null &&
         manifest.bundledDirectoryOf(file.name) != manifest.bundledDirectory &&
         File(
-          '${_resolve(cwd, manifest.bundledDirectoryOf(file.name))}'
+          '${_absolute(cwd, manifest.bundledDirectoryOf(file.name))}'
           '${Platform.pathSeparator}${file.name}',
         ).existsSync()) {
       // Needed, and also in its owner's folder, which the app loads it
@@ -584,35 +585,62 @@ String _outHelp(ModelManifest manifest) {
   return help.toString();
 }
 
-String _trimSeparators(String path) {
-  final trimmed = path.replaceFirst(RegExp(r'[\\/]+$'), '');
-  return trimmed.isEmpty ? path : trimmed;
+/// The absolute form of [path] (taken from [base] when it is relative)
+/// with `.` and `..` segments resolved, no doubled or trailing separator
+/// and, on Windows, `\` for `/` (a manifest folder is written with `/`), so
+/// that every path this command compares or prints is in one form. Links
+/// are not resolved.
+String _absolute(String base, String path) {
+  final windows = Platform.isWindows;
+  final separator = Platform.pathSeparator;
+  String native(String p) => windows ? p.replaceAll('/', r'\') : p;
+  var full = native(path);
+  final rooted = windows
+      ? RegExp(r'^(\\|[A-Za-z]:)').hasMatch(full)
+      : full.startsWith('/');
+  if (!rooted) full = '${native(base)}$separator$full';
+  // The drive or the share of a Windows path is kept as it is.
+  final root = windows
+      ? RegExp(r'^(\\\\[^\\]+\\[^\\]+|[A-Za-z]:)?').stringMatch(full)!
+      : '';
+  final segments = <String>[];
+  for (final segment in full.substring(root.length).split(separator)) {
+    if (segment.isEmpty || segment == '.') continue;
+    if (segment == '..') {
+      if (segments.isNotEmpty) segments.removeLast();
+    } else {
+      segments.add(segment);
+    }
+  }
+  return '$root$separator${segments.join(separator)}';
 }
 
-String _resolve(String cwd, String path) {
-  final absolute =
-      path.startsWith('/') ||
-      path.startsWith(r'\') ||
-      RegExp(r'^[A-Za-z]:[\\/]').hasMatch(path);
-  // A manifest folder is written with `/`; on Windows it is joined with
-  // `\` so that a printed path is in one style.
-  final native = Platform.isWindows ? path.replaceAll('/', r'\') : path;
-  final joined = absolute ? path : '$cwd${Platform.pathSeparator}$native';
-  return joined.replaceFirst(RegExp(r'[\\/]+$'), '');
+/// The segments of [path] below [cwd] (none when they are the same folder),
+/// or null when [path] is not in [cwd]. Both are [_absolute] paths; they
+/// are compared segment by segment (ignoring case on Windows), so
+/// `/work/app2` is not inside `/work/app`.
+List<String>? _below(String cwd, String path) {
+  List<String> split(String p) => [
+    for (final segment in p.split(Platform.pathSeparator))
+      if (segment.isNotEmpty) segment,
+  ];
+  String folded(String segment) =>
+      Platform.isWindows ? segment.toLowerCase() : segment;
+  final base = split(cwd);
+  final full = split(path);
+  if (full.length < base.length) return null;
+  for (var i = 0; i < base.length; i++) {
+    if (folded(full[i]) != folded(base[i])) return null;
+  }
+  return full.sublist(base.length);
 }
 
-bool _isInside(String cwd, String path) =>
-    path == cwd || path.startsWith('$cwd/') || path.startsWith('$cwd\\');
+bool _isInside(String cwd, String path) => _below(cwd, path) != null;
 
-String _assetPath(String cwd, String outDir) {
-  if (!_isInside(cwd, outDir)) return outDir.replaceAll(r'\', '/');
-  final relative = outDir == cwd ? '' : outDir.substring(cwd.length + 1);
-  return relative
-      .replaceAll(r'\', '/')
-      .split('/')
-      .where((s) => s.isNotEmpty && s != '.')
-      .join('/');
-}
+/// [outDir] as an asset path: relative to [cwd], with `/`, when it is
+/// inside it (empty for [cwd] itself); otherwise as it is, with `/`.
+String _assetPath(String cwd, String outDir) =>
+    _below(cwd, outDir)?.join('/') ?? outDir.replaceAll(r'\', '/');
 
 class _UsageError implements Exception {
   const _UsageError(this.message);

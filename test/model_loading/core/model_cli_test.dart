@@ -412,6 +412,107 @@ void main() {
     });
   });
 
+  group('--out is compared as a path, not as text', () {
+    late String project;
+
+    setUp(() {
+      project = sep('${app.path}/project');
+      Directory(project).createSync();
+      File(sep('$project/pubspec.yaml')).writeAsStringSync('name: app\n');
+    });
+
+    Future<int> runIn(String workingDirectory, List<String> args) =>
+        runModelCli(
+          args,
+          testManifest,
+          fetcher: serving(),
+          out: out,
+          err: err,
+          workingDirectory: workingDirectory,
+          retryDelay: const Duration(milliseconds: 1),
+        );
+    String projectPubspec() =>
+        File(sep('$project/pubspec.yaml')).readAsStringSync();
+
+    for (final outside in ['../sibling', '../project2', 'assets/../../x']) {
+      test('--out $outside is outside the app: pubspec.yaml is not '
+          'touched', () async {
+        expect(
+          await runIn(project, ['--models', 'a.tflite', '--out', sep(outside)]),
+          cliExitOk,
+        );
+        final folder = outside.split('/').last;
+        expect(
+          File(sep('${app.path}/$folder/a.tflite')).readAsBytesSync(),
+          testFiles['a.tflite'],
+        );
+        expect(
+          out.toString(),
+          contains(
+            'Note: ${sep('${app.path}/$folder')} is outside the current '
+            'folder',
+          ),
+        );
+        expect(projectPubspec(), 'name: app\n');
+      });
+    }
+
+    for (final root in ['x/..', './', 'assets/pkg_a/../..', 'a/b/../../.']) {
+      test('--out $root is the app\'s root folder: a usage error', () async {
+        expect(
+          await runIn(project, ['--models', 'a.tflite', '--out', sep(root)]),
+          cliExitUsage,
+        );
+        expect(err.toString(), contains('not the app\'s root folder'));
+        expect(requests, isEmpty);
+        expect(Directory(project).listSync(), hasLength(1));
+        expect(projectPubspec(), 'name: app\n');
+      });
+    }
+
+    test('the asset entry is the normalized folder', () async {
+      expect(
+        await runIn(project, [
+          '--models',
+          'a.tflite',
+          '--out',
+          sep('assets/../assets/./ml//'),
+        ]),
+        cliExitOk,
+      );
+      expect(
+        File(sep('$project/assets/ml/a.tflite')).readAsBytesSync(),
+        testFiles['a.tflite'],
+      );
+      expect(
+        projectPubspec(),
+        'name: app\n\nflutter:\n  assets:\n    - assets/ml/\n',
+      );
+      expect(
+        out.toString(),
+        contains("TestModels.bundled(directory: 'assets/ml')"),
+      );
+    });
+
+    test('an absolute --out inside the app, and a working directory written '
+        'with . and a trailing separator', () async {
+      expect(
+        await runIn(sep('$project/./lib/../'), [
+          '--models',
+          'a.tflite',
+          '--out',
+          sep('${app.path}/x/../project/assets/ml'),
+        ]),
+        cliExitOk,
+      );
+      expect(
+        projectPubspec(),
+        'name: app\n\nflutter:\n  assets:\n    - assets/ml/\n',
+      );
+      expect(out.toString(), isNot(contains('outside the current folder')));
+    });
+  });
+
   group('addPubspecAsset', () {
     const entry = 'assets/pkg_a/models/';
 
