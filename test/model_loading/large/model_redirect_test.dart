@@ -280,52 +280,55 @@ void main() {
       expect(server.statuses, [...List.filled(10, 302), 200]);
     });
 
-    // What the product does today with redirects it does not follow to the
-    // end: dart:io gives up with a RedirectException, which the download
-    // reports as a network error (ModelErrorReason.offline) and retries.
-    test('11 redirects are reported as a network error and retried', () async {
+    // Redirects that do not lead to the file: dart:io gives up with a
+    // RedirectException. The host answered, so the download reports
+    // httpError, not offline, and does not ask that host again.
+    test('11 redirects are httpError and are not retried', () async {
       final error = await _modelErrorOf(
         models(
           host: '${server.base}/chain/10',
           attemptsPerHost: 2,
         ).loadFile(bigName),
       );
-      expect(error.reason, ModelErrorReason.offline);
-      expect(error.attempts, hasLength(2));
-      for (final attempt in error.attempts) {
-        expect(attempt.reason, ModelErrorReason.offline);
-        expect(attempt.detail, contains('Redirect limit exceeded'));
-      }
-      // Each attempt followed 10 redirects and stopped at the 11th.
-      expect(server.statuses, List.filled(22, 302));
+      expect(error.reason, ModelErrorReason.httpError);
+      expect(error.attempts, hasLength(1));
+      expect(error.attempts.single.reason, ModelErrorReason.httpError);
+      expect(
+        error.attempts.single.detail,
+        allOf(
+          contains('The redirects did not lead to the file'),
+          contains('Redirect limit exceeded'),
+        ),
+      );
+      // The one attempt followed 10 redirects and stopped at the 11th.
+      expect(server.statuses, List.filled(11, 302));
       expect(server.sent, 0);
     });
 
-    test(
-      'a redirect loop is reported as a network error and retried',
-      () async {
-        final error = await _modelErrorOf(
-          models(
-            host: '${server.base}/loop',
-            attemptsPerHost: 2,
-          ).loadFile(bigName),
-        );
-        expect(error.reason, ModelErrorReason.offline);
-        expect(error.attempts, hasLength(2));
-        for (final attempt in error.attempts) {
-          expect(attempt.detail, contains('Redirect loop detected'));
-        }
-        // /loop sends to /back, which sends back: dart:io notices on the
-        // third answer of each attempt.
-        expect(server.requests, [
-          for (var attempt = 0; attempt < 2; attempt++) ...[
-            '/loop/$bigName - -',
-            '/back/$bigName - -',
-            '/loop/$bigName - -',
-          ],
-        ]);
-      },
-    );
+    test('a redirect loop is httpError and is not retried', () async {
+      final error = await _modelErrorOf(
+        models(
+          host: '${server.base}/loop',
+          attemptsPerHost: 2,
+        ).loadFile(bigName),
+      );
+      expect(error.reason, ModelErrorReason.httpError);
+      expect(error.attempts, hasLength(1));
+      expect(
+        error.attempts.single.detail,
+        allOf(
+          contains('The redirects did not lead to the file'),
+          contains('Redirect loop detected'),
+        ),
+      );
+      // /loop sends to /back, which sends back: dart:io notices on the
+      // third answer.
+      expect(server.requests, [
+        '/loop/$bigName - -',
+        '/back/$bigName - -',
+        '/loop/$bigName - -',
+      ]);
+    });
   });
 }
 
