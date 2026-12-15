@@ -8,7 +8,9 @@
 # ../../real-model/$REAL_MODEL_NAME and REAL_MODEL_SIZE, REAL_MODEL_SHA256
 # and REAL_MODEL_RATE set (model-loading.yml). The demo model server runs on
 # the runner, and `adb reverse` makes it 127.0.0.1:47123 inside the
-# emulator too, so the app does not start its own.
+# emulator too, so the app does not start its own. It fails when the test
+# fails and when its log has no REAL_MODEL result line (the check did not
+# run).
 set -u
 
 [ "${REAL_MODEL_RUN:-false}" = true ] || exit 0
@@ -26,5 +28,5 @@ bash tool/with_demo_server.sh bash ../../scripts/android_flutter_test.sh \
   --dart-define=REAL_MODEL_SHA256="$REAL_MODEL_SHA256" 2>&1 | tee "$log"
 status=${PIPESTATUS[0]}
 adb -s "$serial" reverse --remove tcp:47123 || true
-bash tool/real_model_summary.sh "$log"
+bash tool/real_model_summary.sh "$log" || status=1
 exit "$status"

@@ -22,9 +22,9 @@ import 'support/files_web.dart' if (dart.library.io) 'support/files_io.dart';
 ///     --dart-define=REAL_MODEL_SIZE=<bytes>
 ///     --dart-define=REAL_MODEL_SHA256=<hex>
 ///
-/// Without them the test is skipped. It prints one line starting with
-/// `REAL_MODEL ` with the numbers as JSON, and records them for the web
-/// driver.
+/// Without any of them the test is skipped; with only some of them it
+/// fails. It prints one line starting with `REAL_MODEL ` with the numbers as
+/// JSON, and records them for the web driver.
 const String realName = String.fromEnvironment('REAL_MODEL');
 const int realSize = int.fromEnvironment('REAL_MODEL_SIZE');
 const String realSha256 = String.fromEnvironment('REAL_MODEL_SHA256');
@@ -165,12 +165,19 @@ void main() {
         print('REAL_MODEL ${jsonEncode(numbers)}');
       }
     },
-    skip: realName.isEmpty || realSize == 0 || realSha256.isEmpty,
+    skip: realName.isEmpty && realSize == 0 && realSha256.isEmpty,
     timeout: const Timeout(Duration(minutes: 20)),
   );
 }
 
 Future<void> _check(Map<String, Object?> numbers) async {
+  expect(
+    realName.isNotEmpty && realSize > 0 && realSha256.isNotEmpty,
+    isTrue,
+    reason:
+        'REAL_MODEL, REAL_MODEL_SIZE and REAL_MODEL_SHA256 must all be '
+        'given: "$realName", $realSize, "$realSha256"',
+  );
   ModelProvider.debugRetryDelay = const Duration(milliseconds: 100);
   numbers['platform'] = kIsWeb ? 'web' : defaultTargetPlatform.name;
   numbers['file'] = realName;

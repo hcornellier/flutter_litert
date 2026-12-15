@@ -303,7 +303,8 @@ jobs:
             xvfb-run -a flutter test --reporter expanded integration_test/real_model_test.dart \
             -d linux "${defines[@]}"
           status=$?
-          bash tool/real_model_summary.sh "$RUNNER_TEMP/model-loading-integration.log"
+          # Fails when the log has no REAL_MODEL line: the check did not run.
+          bash tool/real_model_summary.sh "$RUNNER_TEMP/model-loading-integration.log" || status=1
           exit "$status"
 
   windows:
@@ -372,7 +373,8 @@ jobs:
             flutter test --reporter expanded integration_test/real_model_test.dart \
             -d windows "${defines[@]}"
           status=$?
-          bash tool/real_model_summary.sh "$RUNNER_TEMP/model-loading-integration.log"
+          # Fails when the log has no REAL_MODEL line: the check did not run.
+          bash tool/real_model_summary.sh "$RUNNER_TEMP/model-loading-integration.log" || status=1
           exit "$status"
 
   macos:
@@ -444,7 +446,8 @@ jobs:
             flutter test --reporter expanded integration_test/real_model_test.dart \
             -d macos "${defines[@]}"
           status=$?
-          bash tool/real_model_summary.sh "$RUNNER_TEMP/model-loading-integration.log"
+          # Fails when the log has no REAL_MODEL line: the check did not run.
+          bash tool/real_model_summary.sh "$RUNNER_TEMP/model-loading-integration.log" || status=1
           exit "$status"
 
   ios:
@@ -544,7 +547,8 @@ jobs:
               | tee "$RUNNER_TEMP/model-loading-integration.log"; exit "${PIPESTATUS[0]}"' \
             real "${defines[@]}"
           status=$?
-          bash tool/real_model_summary.sh "$RUNNER_TEMP/model-loading-integration.log"
+          # Fails when the log has no REAL_MODEL line: the check did not run.
+          bash tool/real_model_summary.sh "$RUNNER_TEMP/model-loading-integration.log" || status=1
           exit "$status"
 
   android:
