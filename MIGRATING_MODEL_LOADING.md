@@ -129,7 +129,7 @@ animal_detection.
   mid-download and never comes back, the overall reason is still `offline`).
   On the web a file over 128 MiB is cached in parts.
 - On Windows, the package's own model files that earlier releases cached
-  under `%APPDATA%\<company>\<product>\<package>\` (before the cache moved to
+  under `%APPDATA%\<company>\<product>\<package>` (before the cache moved to
   `%LOCALAPPDATA%`) are deleted by name, along with empty folders they leave,
   the first time a `download` or `bundledThenDownload` provider opens its
   download cache in a run and by `clearCache()` (nothing is deleted when

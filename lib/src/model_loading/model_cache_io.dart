@@ -185,10 +185,13 @@ class ModelCache {
   ///   so what an earlier run left never stands in the way.
   /// - Between processes (on Windows, where a lock belongs to a handle,
   ///   also between isolates, and no claim file is made): an exclusive
-  ///   lock on the record file for as long as the part is open. Where
-  ///   there are claims, only the isolate that has the claim opens the
-  ///   record: closing any handle of a file drops the lock the whole
-  ///   process has on it.
+  ///   lock held for as long as the part is open — on `<part>.lock` on
+  ///   POSIX, and on `<part>.json` on Windows. Keeping the POSIX lock
+  ///   separate from `<part>.json` lets another isolate of the same
+  ///   process read `<part>.json` and check [_recordedOwnerMayLive]
+  ///   without opening and closing the locked inode (on POSIX, closing any
+  ///   handle to a file drops every `fcntl` lock the whole process has on
+  ///   it).
   ///
   /// The operating system drops the lock of a process that dies, so a part
   /// left by a killed app is free again, and it has finished writing it. A
@@ -202,9 +205,10 @@ class ModelCache {
   /// same holds where [processInstance] is not known (iOS, macOS) for a
   /// part left by a killed run when this run has that run's process id.
   ///
-  /// The part, its record and its claim are never opened through a link:
-  /// with a link at one of those names this returns null. So it does, for
-  /// this call only, when [processInstance] could not be read.
+  /// The part, its record, its lock file and its claim are never opened
+  /// through a link: with a link at one of those names this returns null.
+  /// So it does, for this call only, when [processInstance] could not be
+  /// read.
   Future<ModelResumablePartSink?> openResumablePart(
     String fileName, {
     required String sha256,
@@ -267,9 +271,21 @@ class ModelCache {
   /// The suffix of the record next to a resumable part: `<part>.json`.
   static const String _recordSuffix = '.json';
 
+  /// The suffix of the cross-process lock file next to a resumable part on
+  /// POSIX: `<part>.lock`. Separate from `<part>.json` so reading the record
+  /// never opens and closes the `fcntl`-locked inode.
+  static const String _lockSuffix = '.lock';
+
   /// The suffix of the claim next to a resumable part, after the process
   /// id and the process instance: `<part>.<pid>.<instance>.lock`.
   static const String _claimSuffix = '.lock';
+
+  /// Hook run in tests right before [_lockFile] is called. Null outside tests.
+  static Future<void> Function()? debugBeforeLock;
+
+  /// Hook run in tests right before [commit] renames the source into place.
+  /// Null outside tests.
+  static Future<void> Function()? debugBeforeCommitRename;
 
   /// Whether a file lock belongs to the whole process, so that the
   /// isolates of a process need the claim file to tell who holds a part.
@@ -328,6 +344,20 @@ class ModelCache {
     return RegExp(r'^[0-9]+$').hasMatch(start) ? start : null;
   }
 
+  /// Whether another process [otherPid] with [otherInstance] is confirmed
+  /// alive via `/proc/<pid>/stat` (Linux and Android).
+  static bool _processIsAlive(String otherPid, String otherInstance) {
+    if ((!Platform.isLinux && !Platform.isAndroid) || otherInstance == '0') {
+      return false;
+    }
+    try {
+      final stat = File('/proc/$otherPid/stat').readAsStringSync();
+      return startTimeOf(stat) == otherInstance;
+    } on Exception {
+      return false;
+    }
+  }
+
   static final int _isolateNumber = _random.nextInt(1 << 32);
 
   /// This isolate's name in the claim and the record of a part it holds:
@@ -337,9 +367,9 @@ class ModelCache {
   static String get _owner => '$pid $processInstance $_isolateNumber';
 
   /// Takes the resumable part at [partPath] for this isolate: its claim
-  /// (where there are claims), then the lock of its record. Null when
-  /// another download holds it, when the part, the record or the claim is
-  /// a link, or when [processInstance] could not be read.
+  /// (where there are claims), then its cross-process lock. Null when
+  /// another download holds it, when the part, its record, its lock file or
+  /// its claim is a link, or when [processInstance] could not be read.
   static Future<_Hold?> _hold(String partPath) async {
     final key = canonicalPath(partPath);
     // Checked and added with no await between: one holder in this isolate.
@@ -356,38 +386,81 @@ class ModelCache {
     final instance = processInstance;
     if (instance == null) return null;
     final record = File('$partPath$_recordSuffix');
+    final lockFile = _locksPerProcess ? File('$partPath$_lockSuffix') : record;
     final claim = _locksPerProcess
         ? File('$partPath.$pid.$instance$_claimSuffix')
         : null;
-    for (final path in [partPath, record.path, ?claim?.path]) {
+    for (final path in [
+      partPath,
+      record.path,
+      if (_locksPerProcess) lockFile.path,
+      ?claim?.path,
+    ]) {
       if (await FileSystemEntity.isLink(path)) return null;
     }
     if (claim != null && !await _claim(claim)) return null;
     // Whether the claim is (still) this isolate's to delete.
     var claimed = claim != null;
-    RandomAccessFile? raf;
+    RandomAccessFile? lockRaf;
     try {
-      final lock = await _lockRecord(record);
-      if (lock == null) return null;
-      raf = lock.$1;
-      // Before anything is written: the holder of the lock may have removed
-      // the claim while this isolate had not locked the record yet (see
+      if (_locksPerProcess) {
+        // Check the unlocked record and our claim BEFORE opening lockFile: on
+        // POSIX, opening and closing lockFile drops every fcntl lock this
+        // process holds on it, so we must not touch lockFile when another
+        // isolate of this process may hold the part.
+        final preRead = await _readRecordFile(record);
+        if (await _recordedOwnerMayLive(preRead, record.path, partPath)) {
+          return null;
+        }
+        if (await _claimIsOwn(claim!) != true) {
+          claimed = false;
+          return null;
+        }
+      }
+      final hook = debugBeforeLock;
+      if (hook != null) await hook();
+      lockRaf = await _lockFile(lockFile);
+      if (lockRaf == null) return null;
+      // Before anything is written: another process may have removed the
+      // claim while this isolate had not locked lockFile yet (see
       // [_Hold.release]). From here on nobody else has the lock, so nobody
       // removes it.
-      if (claim != null && await _claimIsOwn(claim) == false) {
+      if (claim != null && await _claimIsOwn(claim) != true) {
         claimed = false;
         return null;
       }
-      if (await _recordedOwnerMayLive(lock.$2, record.path, partPath)) {
+      final recorded = _locksPerProcess
+          ? await _readRecordFile(record)
+          : await _readRecordRaf(lockRaf);
+      if (await _recordedOwnerMayLive(recorded, record.path, partPath)) {
         return null;
       }
-      final hold = _Hold(key, partPath, claim, record, lock.$1, lock.$2);
-      raf = null;
+      final hold = _Hold(
+        key,
+        partPath,
+        claim,
+        record,
+        lockFile,
+        lockRaf,
+        recorded,
+      );
+      lockRaf = null;
       claimed = false;
       return hold;
     } finally {
-      await raf?.close();
-      if (claimed) await _deleteQuietly(claim!);
+      if (lockRaf != null) {
+        try {
+          await lockRaf.close();
+        } on FileSystemException {
+          // Closed already.
+        }
+      }
+      // Verify the claim is still ours before deleting: if another isolate
+      // recreated it after _claimSetup elapsed while _lockFile failed,
+      // deleting it would remove the active isolate's claim.
+      if (claimed && await _claimIsOwn(claim!) == true) {
+        await _deleteQuietly(claim);
+      }
     }
   }
 
@@ -475,36 +548,58 @@ class ModelCache {
     return false;
   }
 
-  /// Opens and locks [record], and returns it with its content. Null when
-  /// another process (on Windows, any other handle) holds the lock. Where
-  /// there are claims, only for the isolate that has the claim of the part.
-  static Future<(RandomAccessFile, Map<String, Object?>)?> _lockRecord(
-    File record,
-  ) async {
+  /// Opens and exclusively locks [file] at [_lockAt]. Null when another
+  /// process (on Windows, any other handle) holds the lock or [file] cannot
+  /// be opened. Where there are claims, only for the isolate that has the
+  /// claim of the part and found no live owner of this process in the record.
+  static Future<RandomAccessFile?> _lockFile(File file) async {
     final RandomAccessFile raf;
     try {
-      raf = await record.open(mode: FileMode.append);
+      raf = await file.open(mode: FileMode.append);
     } on FileSystemException {
       return null;
     }
     try {
       await raf.lock(FileLock.exclusive, _lockAt, _lockAt + 1);
+      return raf;
     } on FileSystemException {
       await raf.close();
       return null;
     }
-    Map<String, Object?> content = const {};
+  }
+
+  /// Reads and decodes the JSON object in [record], or an empty map when it
+  /// does not exist, cannot be read, or is malformed.
+  static Future<Map<String, Object?>> _readRecordFile(File record) async {
+    try {
+      final bytes = await record.readAsBytes();
+      return _decodeRecord(bytes);
+    } on FileSystemException {
+      return const {};
+    }
+  }
+
+  /// Reads and decodes the JSON object from the open record handle [raf].
+  static Future<Map<String, Object?>> _readRecordRaf(
+    RandomAccessFile raf,
+  ) async {
     try {
       await raf.setPosition(0);
       final bytes = await raf.read(await raf.length());
+      return _decodeRecord(bytes);
+    } on FileSystemException {
+      return const {};
+    }
+  }
+
+  static Map<String, Object?> _decodeRecord(List<int> bytes) {
+    try {
       final decoded = jsonDecode(utf8.decode(bytes, allowMalformed: true));
-      if (decoded is Map<String, Object?>) content = decoded;
+      if (decoded is Map<String, Object?>) return decoded;
     } on FormatException {
       // Cut short by a crash: no usable record.
-    } on FileSystemException {
-      // Unreadable: no usable record.
     }
-    return (raf, content);
+    return const {};
   }
 
   /// Deletes the resumable part at [partPath], its record and the claims
@@ -584,12 +679,28 @@ class ModelCache {
     if (keepSource) {
       await copy();
     } else {
+      final beforeRename = debugBeforeCommitRename;
+      if (beforeRename != null) await beforeRename();
+      var renamed = false;
       try {
         await source.rename(target.path);
+        renamed = true;
       } on FileSystemException {
         // Another volume (or Windows refusing to replace a file): copy.
         await copy();
         await _deleteQuietly(source);
+      }
+      if (renamed && hashed) {
+        final after = await target.stat();
+        if (after.type != FileSystemEntityType.file ||
+            after.size != moved.size ||
+            after.modified != moved.modified) {
+          await _deleteQuietly(target);
+          throw FileSystemException(
+            'The file changed while its SHA-256 was checked',
+            path,
+          );
+        }
       }
     }
     await _writeStamp(target, sha256, moved.size, moved.modified);
@@ -807,8 +918,8 @@ class ModelCache {
   /// Removes the files named [fileNames], their verification stamps and the
   /// `.part` files a write of one of them left behind
   /// (`<name>.<pid>.<suffix>.part`, after a crash), with the resumable
-  /// `<name>.<sha>.part` files, their `.part.json` records and their
-  /// `.part.<pid>.<instance>.lock` claims.
+  /// `<name>.<sha>.part` files, their `.part.json` records, their POSIX
+  /// `.part.lock` lock files and their `.part.<pid>.<instance>.lock` claims.
   ///
   /// A `.part` file this isolate has open is left alone. So is a resumable
   /// part that a download holds, with its record and claims: one this
@@ -935,10 +1046,13 @@ class ModelCache {
   }
 
   /// The shape of a resumable part and of the files next to it:
-  /// `.<16 hex digits>.part`, then nothing, `.json` (its record) or
-  /// `.<pid>.<process instance>.lock` (a claim).
+  /// `.<16 hex digits>.part`, then nothing, `.json` (its record, or a temp
+  /// file `.json.<pid>.<hex>.tmp` from an interrupted write), `.lock` (its
+  /// POSIX cross-process lock file) or `.<pid>.<process instance>.lock` (a
+  /// claim).
   static final RegExp _resumableSuffix = RegExp(
-    r'(\.[0-9a-f]{16}\.part)(?:\.json|\.[0-9]+\.[0-9]+\.lock)?$',
+    r'(\.[0-9a-f]{16}\.part)'
+    r'(?:\.json(?:\.[0-9]+\.[0-9a-f]{1,8}\.tmp)?|\.(?:[0-9]+\.[0-9]+\.)?lock)?$',
   );
 
   /// The name of the resumable part [name] is (or is the record or a claim
@@ -1087,14 +1201,16 @@ class _FileSink implements ModelPartSink {
 }
 
 /// A resumable part this isolate holds: its claim file (where there are
-/// claims) and its locked record (see [ModelCache.openResumablePart]).
+/// claims), its record, and its cross-process lock file (see
+/// [ModelCache.openResumablePart]).
 class _Hold {
   _Hold(
     this.key,
     this.partPath,
     this.claim,
     this.record,
-    this.recordRaf,
+    this.lockFile,
+    this.lockRaf,
     this.recorded,
   );
 
@@ -1107,50 +1223,66 @@ class _Hold {
   /// The claim file, which holds [ModelCache._owner]; null on Windows.
   final File? claim;
 
-  /// The record file, and its open, locked handle.
+  /// The record file (`<part>.json`).
   final File record;
-  final RandomAccessFile recordRaf;
 
-  /// What the record held when it was locked.
+  /// The locked file (`<part>.lock` on POSIX; same as [record] on Windows)
+  /// and its open, locked handle.
+  final File lockFile;
+  final RandomAccessFile lockRaf;
+
+  /// What the record held when the hold was acquired.
   final Map<String, Object?> recorded;
 
-  /// Gives the part up. Unless [keep], deletes [part] and the record. The
-  /// record is closed first (Windows cannot delete an open file) and after
-  /// the part (while it is locked, no other process takes the part); the
-  /// claim goes last, so that no other isolate takes the part before the
-  /// rest is done.
+  /// Gives the part up. Unless [keep], deletes [part], [record] and
+  /// [lockFile]. On POSIX, [part], [record] and [lockFile] are deleted while
+  /// [lockRaf] is still held so we never unlink a new holder's lock file; on
+  /// Windows, [lockRaf] (which is [record]) is closed before [record] is
+  /// deleted. The claim goes last (only if it still holds this isolate's
+  /// owner), so no other isolate takes the part before the rest is done.
   ///
-  /// While the record is still locked, the claims that other runs left
-  /// next to the part are removed ([_removeOtherClaims]).
-  ///
-  /// Closing the record drops the lock this whole process has on it (on
-  /// Android, iOS, macOS and Linux), which is this isolate's: no other
-  /// isolate opens the record without the claim.
+  /// While the lock is still held, the claims and temp records that other
+  /// dead runs left next to the part are removed ([_removeOtherClaims]).
   Future<void> release({required bool keep, File? part}) async {
     try {
       if (!keep && part != null) await ModelCache._deleteQuietly(part);
       await _removeOtherClaims();
-      try {
-        await recordRaf.close();
-      } on FileSystemException {
-        // Closed already.
+      if (ModelCache._locksPerProcess) {
+        if (!keep) {
+          await ModelCache._deleteQuietly(record);
+          await ModelCache._deleteQuietly(lockFile);
+        }
+        try {
+          await lockRaf.close();
+        } on FileSystemException {
+          // Closed already.
+        }
+      } else {
+        try {
+          await lockRaf.close();
+        } on FileSystemException {
+          // Closed already.
+        }
+        if (!keep) await ModelCache._deleteQuietly(record);
       }
-      if (!keep) await ModelCache._deleteQuietly(record);
-      if (claim != null) await ModelCache._deleteQuietly(claim!);
+      if (claim != null && await ModelCache._claimIsOwn(claim!) == true) {
+        await ModelCache._deleteQuietly(claim!);
+      }
     } finally {
       ModelCache._heldResumables.remove(key);
     }
   }
 
-  /// Deletes the claims of this part that are not this run's: the ones a
-  /// killed process left, which nothing else would remove.
+  /// Deletes the claims of this part that are not this run's (and any temp
+  /// record left by a killed process's atomic write).
   ///
-  /// This isolate has the record's lock, so no other process holds the
-  /// part. A claim with this process id and another process instance is an
-  /// earlier run's and goes at once. One of another process goes once it
-  /// is [ModelCache._claimSetup] old: a younger one may belong to a
-  /// process that has just created it and will find the record locked, or
-  /// find its claim gone, and give up either way.
+  /// This isolate holds the cross-process lock, so no other process holds
+  /// the part. A claim with this process id and another process instance is
+  /// an earlier run's and goes at once. One of another process is kept while
+  /// that process is confirmed alive (Linux/Android `/proc/<pid>/stat`), and
+  /// otherwise goes once it is [ModelCache._claimSetup] old: a younger one
+  /// may belong to a process that has just created it and is about to check
+  /// the lock.
   Future<void> _removeOtherClaims() async {
     final separator = Platform.pathSeparator;
     final folder = partPath.substring(0, partPath.lastIndexOf(separator));
@@ -1163,13 +1295,26 @@ class _Hold {
         final name = ModelCache._nameOf(entity.path);
         if (!name.startsWith(prefix)) continue;
         final rest = name.substring(prefix.length);
-        final match = RegExp(r'^([0-9]+)\.[0-9]+\.lock$').firstMatch(rest);
-        if (match == null || rest == own) continue;
-        if (match.group(1) != '$pid') {
-          final age = DateTime.now().difference((await entity.stat()).modified);
-          if (age.abs() < ModelCache._claimSetup) continue;
+        final claimMatch = RegExp(
+          r'^([0-9]+)\.([0-9]+)\.lock$',
+        ).firstMatch(rest);
+        if (claimMatch != null) {
+          if (rest == own) continue;
+          final otherPid = claimMatch.group(1)!;
+          final otherInstance = claimMatch.group(2)!;
+          if (otherPid != '$pid') {
+            if (ModelCache._processIsAlive(otherPid, otherInstance)) continue;
+            final age = DateTime.now().difference(
+              (await entity.stat()).modified,
+            );
+            if (age.abs() < ModelCache._claimSetup) continue;
+          }
+          await ModelCache._deleteQuietly(entity);
+          continue;
         }
-        await ModelCache._deleteQuietly(entity);
+        if (RegExp(r'^json\.[0-9]+\.[0-9a-f]{1,8}\.tmp$').hasMatch(rest)) {
+          await ModelCache._deleteQuietly(entity);
+        }
       }
     } on FileSystemException {
       // The folder cannot be listed: the claims stay for a later release.
@@ -1228,6 +1373,10 @@ class _ResumablePart extends _FileSink implements ModelResumablePartSink {
   }
 
   /// Writes the record: the owner while open, and the origin of the bytes.
+  ///
+  /// On POSIX, written through a temp file and renamed into place so an
+  /// isolate reading `<part>.json` before locking `<part>.lock` never sees a
+  /// truncated file.
   Future<void> _writeRecord({bool owned = true}) async {
     final origin = _origin;
     final content = jsonEncode({
@@ -1237,11 +1386,23 @@ class _ResumablePart extends _FileSink implements ModelResumablePartSink {
       if (origin != null) 'url': origin.uri.toString(),
       if (origin != null) 'validator': origin.validator,
     });
-    final record = _hold.recordRaf;
-    await record.truncate(0);
-    await record.setPosition(0);
-    await record.writeString(content);
-    await record.flush();
+    if (!ModelCache._locksPerProcess) {
+      final record = _hold.lockRaf;
+      await record.truncate(0);
+      await record.setPosition(0);
+      await record.writeString(content);
+      await record.flush();
+      return;
+    }
+    final suffix = ModelCache._random.nextInt(1 << 32).toRadixString(16);
+    final tmp = File('${_hold.record.path}.$pid.$suffix.tmp');
+    try {
+      await tmp.writeAsString(content, flush: true);
+      await tmp.rename(_hold.record.path);
+    } catch (_) {
+      await ModelCache._deleteQuietly(tmp);
+      rethrow;
+    }
   }
 
   @override

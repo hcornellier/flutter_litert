@@ -423,6 +423,7 @@ void main() {
       expect(unique.existsSync(), isFalse);
       expect(File(sep(partName)).existsSync(), isFalse);
       expect(File(sep('$partName.json')).existsSync(), isFalse);
+      expect(File(sep('$partName.lock')).existsSync(), isFalse);
       // Another file's parts are not this package's to delete.
       expect(other.existsSync(), isTrue);
       expect(otherRecord.existsSync(), isTrue);

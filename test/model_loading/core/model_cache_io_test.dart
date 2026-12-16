@@ -195,6 +195,7 @@ void main() {
       // `model.1.<16 hex>.part` also reads as <name>.<pid>.<hex>.part.
       put('model.1.$sha16.part');
       put('model.1.$sha16.part.json');
+      put('model.1.$sha16.part.lock');
       put('model.1.$sha16.part.$otherPid.5.lock');
       // What a killed write of each file leaves (as earlier cores did too).
       put('model.4242.9f3a.part');
@@ -209,6 +210,7 @@ void main() {
         'model.1.$sha16.part',
         'model.1.$sha16.part.$otherPid.5.lock',
         'model.1.$sha16.part.json',
+        'model.1.$sha16.part.lock',
       ]);
       put('model.4242.9f3a.part', old: false);
       await cache.clear(['model']);
@@ -217,6 +219,7 @@ void main() {
         'model.1.$sha16.part',
         'model.1.$sha16.part.$otherPid.5.lock',
         'model.1.$sha16.part.json',
+        'model.1.$sha16.part.lock',
       ]);
 
       // The file they belong to keeps its resumable part for its time...
@@ -233,8 +236,9 @@ void main() {
         'model.1.$sha16.part',
         'model.1.$sha16.part.$otherPid.5.lock',
         'model.1.$sha16.part.json',
+        'model.1.$sha16.part.lock',
       ]);
-      // ... and clear removes it with its record and that claim.
+      // ... and clear removes it with its record, lock file and that claim.
       await cache.clear(['model.1']);
       expect(names(), isEmpty);
     });
@@ -242,13 +246,14 @@ void main() {
     test('a part of another file with a longer name is left alone', () async {
       put('a.tflite.$sha16.part');
       put('a.tflite.$sha16.part.json');
+      put('a.tflite.$sha16.part.lock');
       put('a.tflite.$sha16.part.$otherPid.5.lock');
       put('a.tflite.12.0f.part');
       for (final other in ['a', 'tflite', 'a.tflite.$sha16', 'a.tflite.12']) {
         expect(await cache.removeStaleParts(other, Duration.zero), 0);
         await cache.clear([other]);
       }
-      expect(names(), hasLength(4));
+      expect(names(), hasLength(5));
       await cache.clear(['a.tflite']);
       expect(names(), isEmpty);
     });
@@ -323,8 +328,8 @@ void main() {
         }
         // (Creating `x/..` made the folder x.)
         List<String> files() => names().where((n) => n != 'x').toList();
-        // Two parts and a record, and a claim where there are claims.
-        expect(files(), hasLength(Platform.isWindows ? 3 : 4));
+        // Two parts and a record, plus a lock file and a claim on POSIX.
+        expect(files(), hasLength(Platform.isWindows ? 3 : 5));
         expect(File(part.path).existsSync(), isTrue);
         expect(File(resumable.path).existsSync(), isTrue);
         await part.discard();
@@ -462,6 +467,24 @@ void main() {
         );
       });
     }
+
+    test('commit removes target and throws if import changed right before '
+        'rename', () async {
+      addTearDown(() => ModelCache.debugBeforeCommitRename = null);
+      final source = File('${directory.path}${sep}import.bin')
+        ..writeAsBytesSync(bytes);
+      source.setLastModifiedSync(longAgo);
+      await cache.delete('a.tflite');
+      await cache.hashOf(source.path);
+      ModelCache.debugBeforeCommitRename = () async {
+        source.writeAsBytesSync(Uint8List(bytes.length));
+      };
+      await expectLater(
+        cache.commit('a.tflite', source.path, sha256: sha),
+        throwsA(isA<FileSystemException>()),
+      );
+      expect(names(), isEmpty);
+    });
 
     test('commit stamps a part a download wrote as it is', () async {
       await cache.delete('a.tflite');

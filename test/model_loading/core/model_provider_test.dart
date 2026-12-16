@@ -153,6 +153,41 @@ void main() {
       expect(await models.isAvailable('b.tflite'), isFalse);
     });
 
+    test(
+      'concurrent isAvailable and loadFile calls share one AssetManifest load',
+      () async {
+        final manifestGate = Completer<void>();
+        final delayed = _GatedManifestBundle({
+          'assets/pkg_a/models/a.tflite': testFiles['a.tflite']!,
+        }, manifestGate.future);
+        final models = TestModels.bundledThenDownload(
+          bundle: delayed,
+          fetcher: noNetwork(),
+          cacheDirectory: cacheDirectory,
+        );
+        final first = models.isAvailable('a.tflite');
+        final second = models.isAvailable('b.tflite');
+        final third = models.isAvailable('a.tflite');
+        final loadFile = kIsWeb
+            ? null
+            : expectLater(models.loadFile('a.tflite'), throwsUnsupportedError);
+        manifestGate.complete();
+        expect(await first, isTrue);
+        expect(await second, isFalse);
+        expect(await third, isTrue);
+        if (loadFile != null) await loadFile;
+        // Only the AssetManifest was read; no model bytes were loaded.
+        expect(
+          delayed.loads.where((k) => !k.startsWith('AssetManifest')),
+          isEmpty,
+        );
+        expect(
+          delayed.loads.where((k) => k.startsWith('AssetManifest')),
+          hasLength(1),
+        );
+      },
+    );
+
     test('unknown file names are ArgumentErrors', () async {
       final models = TestModels.bundled(bundle: bundle);
       await expectLater(models.load('nope.tflite'), throwsArgumentError);
@@ -1059,4 +1094,18 @@ void main() {
       failsWith(ModelErrorReason.cacheWriteFailed, message: 'cacheDirectory'),
     );
   });
+}
+
+/// A [MapAssetBundle] that delays loading `AssetManifest` until [gate] opens,
+/// to test concurrent calls before the manifest finishes loading.
+class _GatedManifestBundle extends MapAssetBundle {
+  _GatedManifestBundle(super.assets, this.gate);
+
+  final Future<void> gate;
+
+  @override
+  Future<ByteData> load(String key) async {
+    if (key.startsWith('AssetManifest')) await gate;
+    return super.load(key);
+  }
 }

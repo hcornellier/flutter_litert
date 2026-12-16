@@ -971,20 +971,19 @@ abstract class ModelProvider {
     return data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
   }
 
-  Set<String>? _bundledAssets;
-  bool _bundledAssetsLoaded = false;
+  Future<Set<String>?>? _bundledAssets;
+
+  Future<Set<String>?> _loadBundledAssets() async {
+    try {
+      final assetManifest = await AssetManifest.loadFromAssetBundle(_assets);
+      return assetManifest.listAssets().toSet();
+    } catch (_) {
+      return null;
+    }
+  }
 
   Future<bool> _isBundled(String file) async {
-    if (!_bundledAssetsLoaded) {
-      _bundledAssetsLoaded = true;
-      try {
-        final assetManifest = await AssetManifest.loadFromAssetBundle(_assets);
-        _bundledAssets = assetManifest.listAssets().toSet();
-      } catch (_) {
-        _bundledAssets = null;
-      }
-    }
-    final listed = _bundledAssets;
+    final listed = await (_bundledAssets ??= _loadBundledAssets());
     if (listed != null) {
       return _bundleFolders(file).any((f) => listed.contains('$f/$file'));
     }

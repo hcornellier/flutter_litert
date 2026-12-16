@@ -73,12 +73,13 @@ frames).
     strong `ETag` or `Last-Modified`), so a changed file starts again from
     zero. Progress starts from the bytes on disk. A resumed file with a
     wrong SHA-256 is downloaded again from zero; the resumed try does not
-    count as one of the host's attempts. An exclusive lock on the record
-    keeps two processes (and on Windows, two isolates) from writing one part,
-    and on POSIX a `<part>.<pid>.<process instance>.lock` claim file settles
-    it between isolates of the same process (using the process start time on
-    Linux and Android so a restarted process with the same pid resumes at
-    once); a second concurrent download writes to a part of its own.
+    count as one of the host's attempts. An exclusive lock (`<part>.lock` on
+    POSIX, `<part>.json` on Windows) keeps two processes (and on Windows, two
+    isolates) from writing one part, and on POSIX a
+    `<part>.<pid>.<process instance>.lock` claim file settles it between
+    isolates of the same process (using the process start time on Linux and
+    Android so a restarted process with the same pid resumes at once); a second
+    concurrent download writes to a part of its own.
   * That part is kept for 7 days, and one for another SHA-256 of the file is
     deleted the next time that file is downloaded, whatever its age. Any
     other `.part` file left by a killed app is deleted on the next download

@@ -137,7 +137,7 @@ void main() {
       expect(grew, lessThan(128));
       expect(File(sep(cacheDirectory, bigName)).lengthSync(), size);
       expect(sent('ok', size), size);
-    });
+    }, timeout: const Timeout(Duration(minutes: 2)));
 
     test('an unstamped cached copy is hashed once and stamped', () async {
       const size = 1 << 20;

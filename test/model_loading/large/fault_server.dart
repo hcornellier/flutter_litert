@@ -142,7 +142,11 @@ class FaultServer {
       r.headers.set('Content-Range', 'bytes $shown-${size - 1}/$size');
     }
     final chunked = mode == 'noend';
-    if (!chunked) r.contentLength = end - start;
+    if (chunked) {
+      r.headers.chunkedTransferEncoding = true;
+    } else {
+      r.contentLength = end - start;
+    }
     r.bufferOutput = false;
 
     int? cutAt;

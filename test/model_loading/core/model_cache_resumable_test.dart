@@ -108,6 +108,7 @@ void main() {
   File inFolder(String name) => File('${directory.path}$sep$name');
   File part() => inFolder(_partName);
   File record() => inFolder('$_partName.json');
+  File lockFile() => inFolder('$_partName.lock');
 
   /// The claim of process [owner] (default: this one) in its run [run]
   /// (default: this run).
@@ -122,6 +123,14 @@ void main() {
     _partName,
     if (claims) '$_partName.$pid.$instance.lock',
     '$_partName.json',
+    if (claims) '$_partName.lock',
+  ];
+
+  /// The folder after a part has been kept.
+  List<String> kept() => [
+    _partName,
+    '$_partName.json',
+    if (claims) '$_partName.lock',
   ];
 
   final longAgo = DateTime.now().subtract(const Duration(hours: 2));
@@ -182,7 +191,7 @@ void main() {
       await first.recordStart(Uri.parse('https://x.example/$_name'), null);
       await first.add([1, 2, 3]);
       await first.keep();
-      expect(folder(), [_partName, '$_partName.json']);
+      expect(folder(), kept());
 
       final second = (await _open(directory.path))!;
       expect(second.length, 3);
@@ -363,7 +372,7 @@ void main() {
       final second = (await _open(directory.path))!;
       expect(second.length, 3);
       await second.keep();
-      expect(folder(), [_partName, '$_partName.json']);
+      expect(folder(), kept());
     });
 
     test('clear removes a killed process\'s part with its claim, and a claim '
@@ -466,9 +475,75 @@ void main() {
         await cache.removeStaleParts(_name, Duration.zero, sha256: 'cd' * 32),
         0,
       );
-      expect(folder(), held());
+      expect(folder(), [
+        _partName,
+        '$_partName.$pid.$instance.lock',
+        '$_partName.json',
+      ]);
       expect(part().readAsBytesSync(), [1, 2, 3]);
     }, skip: claims ? null : 'no claim files on this platform');
+
+    test('a replaced claim is not deleted when locking fails', () async {
+      addTearDown(() => ModelCache.debugBeforeLock = null);
+      // A directory at the lock file's path makes _lockFile return null.
+      Directory(lockFile().path).createSync();
+      ModelCache.debugBeforeLock = () async {
+        claim().writeAsStringSync('$pid $instance 999999');
+      };
+      expect(await _open(directory.path), isNull);
+      expect(claim().existsSync(), isTrue);
+      expect(claim().readAsStringSync(), '$pid $instance 999999');
+    }, skip: claims ? null : 'no claim files on this platform');
+
+    test(
+      'a replaced claim is not deleted when post-lock ownership check fails',
+      () async {
+        addTearDown(() => ModelCache.debugBeforeLock = null);
+        ModelCache.debugBeforeLock = () async {
+          claim().writeAsStringSync('$pid $instance 999999');
+        };
+        expect(await _open(directory.path), isNull);
+        expect(claim().existsSync(), isTrue);
+        expect(claim().readAsStringSync(), '$pid $instance 999999');
+      },
+      skip: claims ? null : 'no claim files on this platform',
+    );
+
+    test(
+      'releasing a hold does not delete a claim owned by another isolate',
+      () async {
+        final first = (await _open(directory.path))!;
+        claim().writeAsStringSync('$pid $instance 999999');
+        await first.discard();
+        expect(claim().existsSync(), isTrue);
+        expect(claim().readAsStringSync(), '$pid $instance 999999');
+      },
+      skip: claims ? null : 'no claim files on this platform',
+    );
+
+    test('orphaned lock and temp record files are cleaned up', () async {
+      final cache = _cache(directory.path);
+      lockFile()
+        ..writeAsStringSync('')
+        ..setLastModifiedSync(longAgo);
+      inFolder('$_partName.json.999999999.abcd.tmp')
+        ..writeAsStringSync('{}')
+        ..setLastModifiedSync(longAgo);
+      await cache.clear([_name]);
+      expect(folder(), isEmpty);
+
+      lockFile()
+        ..writeAsStringSync('')
+        ..setLastModifiedSync(longAgo);
+      inFolder('$_partName.json.999999999.abcd.tmp')
+        ..writeAsStringSync('{}')
+        ..setLastModifiedSync(longAgo);
+      expect(
+        await cache.removeStaleParts(_name, Duration.zero, sha256: 'cd' * 32),
+        1,
+      );
+      expect(folder(), isEmpty);
+    }, skip: claims ? null : 'no separate lock file on this platform');
   });
 
   group('the process instance', () {
@@ -519,11 +594,17 @@ void main() {
       }
     }
 
-    for (final what in ['part', 'record', if (claims) 'claim']) {
+    for (final what in [
+      'part',
+      'record',
+      if (claims) 'lock',
+      if (claims) 'claim',
+    ]) {
       test('a link at the name of the $what: no resumable part', () async {
         final path = switch (what) {
           'part' => part().path,
           'record' => record().path,
+          'lock' => lockFile().path,
           _ => claim().path,
         };
         if (!link(path)) return;

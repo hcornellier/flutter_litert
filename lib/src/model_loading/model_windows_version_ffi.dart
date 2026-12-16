@@ -9,7 +9,6 @@ import 'dart:ffi';
   Pointer<Void> Function(Pointer<Void>)? localFree;
   try {
     final kernel32 = DynamicLibrary.open('kernel32.dll');
-    final version = DynamicLibrary.open('version.dll');
     final localAlloc = kernel32
         .lookupFunction<
           Pointer<Void> Function(Uint32, IntPtr),
@@ -20,6 +19,33 @@ import 'dart:ffi';
           Pointer<Void> Function(Pointer<Void>),
           Pointer<Void> Function(Pointer<Void>)
         >('LocalFree');
+    final getSystemDirectory = kernel32
+        .lookupFunction<
+          Uint32 Function(Pointer<Uint16>, Uint32),
+          int Function(Pointer<Uint16>, int)
+        >('GetSystemDirectoryW');
+
+    Pointer<T> alloc<T extends NativeType>(int bytes) {
+      final p = localAlloc(0x40 /* LPTR: fixed, zeroed */, bytes);
+      if (p.address == 0) throw StateError('LocalAlloc failed');
+      allocated.add(p);
+      return p.cast<T>();
+    }
+
+    // Resolve version.dll inside the Windows system directory rather than
+    // loading it by bare name (version.dll is not a KnownDLL).
+    final sysDirLen = getSystemDirectory(nullptr, 0);
+    if (sysDirLen == 0) return (null, null);
+    final sysDirBuf = alloc<Uint16>(sysDirLen * 2);
+    final sysDirWritten = getSystemDirectory(sysDirBuf, sysDirLen);
+    if (sysDirWritten == 0 || sysDirWritten >= sysDirLen) return (null, null);
+    final sysDir = String.fromCharCodes([
+      for (var i = 0; i < sysDirWritten; i++) sysDirBuf[i],
+    ]);
+    final versionPath = sysDir.endsWith(r'\')
+        ? '${sysDir}version.dll'
+        : '$sysDir\\version.dll';
+    final version = DynamicLibrary.open(versionPath);
     final infoSize = version
         .lookupFunction<
           Uint32 Function(Pointer<Uint16>, Pointer<Uint32>),
@@ -45,13 +71,6 @@ import 'dart:ffi';
             Pointer<Uint32>,
           )
         >('VerQueryValueW');
-
-    Pointer<T> alloc<T extends NativeType>(int bytes) {
-      final p = localAlloc(0x40 /* LPTR: fixed, zeroed */, bytes);
-      if (p.address == 0) throw StateError('LocalAlloc failed');
-      allocated.add(p);
-      return p.cast<T>();
-    }
 
     Pointer<Uint16> wide(String s) {
       final p = alloc<Uint16>((s.length + 1) * 2);

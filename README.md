@@ -2492,10 +2492,10 @@ on disk. The part is used only for the same URL, size and SHA-256, and only
 with a `ModelRangeFetcher`; otherwise it is deleted and the download starts
 from zero. A resumed file whose SHA-256 is wrong is downloaded again from zero;
 the resumed try does not count as one of the host's attempts. While one
-isolate or process holds a file's part (an exclusive lock on its record, plus
-a `<part>.<pid>.<process instance>.lock` claim file between isolates on POSIX),
-another one downloading the same file at the same time writes to a part of its
-own.
+isolate or process holds a file's part (an exclusive lock on `<part>.lock` on
+POSIX or on `<part>.json` on Windows, plus a `<part>.<pid>.<process
+instance>.lock` claim file between isolates on POSIX), another one downloading
+the same file at the same time writes to a part of its own.
 
 #### loadFile and importFile
 
@@ -2782,8 +2782,9 @@ with no subfolders. It can be any folder of the app: `clearCache()` deletes
 only the package's own model files there (and partial downloads and stamps of
 them, except parts held by a running download), never another file. Next to
 `<file>`, the cache may create `<file>.verified`, `<file>.<sha16>.part`,
-`<file>.<sha16>.part.json`, `<file>.<sha16>.part.<pid>.<instance>.lock` (POSIX
-only) and `<file>.<pid>.<hex>.part`. Writes go to a `.part` file and are then
+`<file>.<sha16>.part.json`, `<file>.<sha16>.part.lock` (POSIX only),
+`<file>.<sha16>.part.<pid>.<instance>.lock` (POSIX only) and
+`<file>.<pid>.<hex>.part`. Writes go to a `.part` file and are then
 renamed. The part a download can continue after a restart (see
 [Retries and resumed downloads](#retries-and-resumed-downloads)) is kept for
 7 days after its last write, then deleted the next time that file is
