@@ -1263,7 +1263,12 @@ class _Hold {
         } on FileSystemException {
           // Closed already.
         }
-        if (!keep) await ModelCache._deleteQuietly(record);
+        if (!keep) {
+          await ModelCache._deleteQuietly(record);
+          await ModelCache._deleteQuietly(
+            File('$partPath${ModelCache._lockSuffix}'),
+          );
+        }
       }
       if (claim != null && await ModelCache._claimIsOwn(claim!) == true) {
         await ModelCache._deleteQuietly(claim!);
