@@ -343,7 +343,7 @@ jobs:
       - name: Install Linux desktop dependencies
         uses: ./.github/actions/apt-install
         with:
-          packages: clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev xvfb
+          packages: clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev xvfb mesa-vulkan-drivers
 
       - name: Enable Linux desktop
         run: flutter config --enable-linux-desktop
