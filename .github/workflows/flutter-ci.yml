@@ -343,7 +343,7 @@ jobs:
       - name: Install Linux desktop dependencies
         uses: ./.github/actions/apt-install
         with:
-          packages: clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev xvfb
+          packages: clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev xvfb mesa-vulkan-drivers
 
       - name: Enable Linux desktop
         run: flutter config --enable-linux-desktop
@@ -356,12 +356,42 @@ jobs:
       - name: Run tests
         run: flutter test
 
+      # Temporary CI-only pre-stage: upstream litert-desktop-gpu-v2.4.1 does
+      # not host libLiteRtWebGpuAccelerator-linux-arm64.so yet. Staging the
+      # exact SHA-256-matched binary from the official ai-edge-litert 2.4.1
+      # aarch64 wheel lets CMake verify the pinned hash and bundle it.
+      - name: Pre-stage ARM64 WebGPU accelerator from PyPI (temporary CI test)
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, pathlib, urllib.request, zipfile
+          meta = json.loads(urllib.request.urlopen(
+              'https://pypi.org/pypi/ai-edge-litert/2.4.1/json', timeout=60
+          ).read())
+          matches = [u for u in meta['urls'] if 'manylinux_' in u['filename'] and u['filename'].endswith('_aarch64.whl')]
+          wheel = sorted(matches, key=lambda u: u['filename'])[-1]
+          whl_bytes = urllib.request.urlopen(wheel['url'], timeout=120).read()
+          assert hashlib.sha256(whl_bytes).hexdigest() == wheel['digests']['sha256']
+          whl_path = pathlib.Path('/tmp/ai_edge_litert_arm64.whl')
+          whl_path.write_bytes(whl_bytes)
+          out = pathlib.Path('linux/lib/arm64/libLiteRtWebGpuAccelerator.so')
+          with zipfile.ZipFile(whl_path) as zf:
+            out.write_bytes(zf.read('ai_edge_litert/libLiteRtWebGpuAccelerator.so'))
+          whl_path.unlink()
+          PY
+          echo "43e1837068ac28a4b786c21f2b70c6e6676e8a044e24f195162c22317eb4d39a  linux/lib/arm64/libLiteRtWebGpuAccelerator.so" | sha256sum -c -
+
       # End-to-end production-bundle tests on Linux ARM64. FlexDelegate is
       # deprecated and x86_64-only on Linux, so example/flex_test_host is not
       # run here.
       - name: Run CompiledModel integration tests (Linux ARM64 desktop)
         working-directory: example
         run: xvfb-run -a flutter test integration_test/compiled_model_test.dart -d linux --timeout 600s
+
+      - name: Run CompiledModel integration tests with Mesa lavapipe WebGPU (Linux ARM64)
+        working-directory: example
+        run: |
+          VK_ICD_FILENAMES="$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -n 1)" \
+            xvfb-run -a flutter test integration_test/compiled_model_test.dart -d linux --timeout 600s
 
       - name: Run Interpreter/CompiledModel coexistence tests (Linux ARM64 desktop)
         working-directory: example
