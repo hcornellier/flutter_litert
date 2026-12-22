@@ -30,6 +30,7 @@ import '../util/async_lock.dart';
 import 'compiled_model_types.dart';
 import 'litert_status.dart';
 import 'typed_tensor_data.dart';
+import 'windows_software_gpu.dart';
 
 export 'compiled_model_types.dart';
 
@@ -748,10 +749,16 @@ class CompiledModel {
     // primary set.
     final cpuOptions = config.cpuOptions;
     if (cpuOptions != null) buildCpuOptionsPayload(cpuOptions);
+    final fallback = config.fallbackAccelerators;
+    if (fallback != null &&
+        primary.contains(Accelerator.gpu) &&
+        windowsHasOnlySoftwareGpu) {
+      onFallback?.call(StateError('This PC has no GPU, only a software one.'));
+      return compile(fallback, true);
+    }
     try {
       return compile(primary, false);
     } catch (error) {
-      final fallback = config.fallbackAccelerators;
       if (fallback == null) rethrow;
       onFallback?.call(error);
       return compile(fallback, true);
@@ -2601,6 +2608,13 @@ void _releaseNative(
 }
 
 Set<Accelerator> _effectiveAccelerators(Set<Accelerator> requested) {
+  // Without a real GPU a mixed request runs on its CPU half. Strict {gpu}
+  // stays as asked.
+  if (requested.contains(Accelerator.gpu) &&
+      requested.contains(Accelerator.cpu) &&
+      windowsHasOnlySoftwareGpu) {
+    return {...requested}..remove(Accelerator.gpu);
+  }
   if (!Platform.isAndroid ||
       !requested.contains(Accelerator.npu) ||
       requested.length == 1) {
