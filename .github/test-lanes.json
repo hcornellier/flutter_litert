@@ -143,6 +143,8 @@
         "test/native/xnnpack_weights_cache_test.dart",
         "test/native/interpreter_error_reporter_test.dart",
         "test/native/interpreter_custom_allocation_test.dart",
+        "test/native/interpreter_pool_dispose_test.dart",
+        "test/native/isolate_interpreter_test.dart",
         "test/util/camera_frame_prepare_test.dart",
         "test/util/camera_frame_test.dart",
         "test/util/camera_frame_rpc_test.dart",
