@@ -31,6 +31,11 @@ it stops, frees what it built and throws a `StateError`. Before, the delegate wa
 freed while an interpreter was being created with it, which crashed. The public
 API does not change.
 
+Nothing deleted the `InterpreterOptions` that the pool creates for each
+interpreter. The pool now deletes them right after it closes the interpreter.
+Options that the factory has deleted itself are left alone.
+`verifyCompiledModel` had the same leak and now deletes its options too.
+
 ## Fix 3: dynamic shapes on the web
 
 A `.tflite` tensor stores a default shape (`[1, 128]`) and, when the converter
@@ -47,13 +52,14 @@ where a size may depend on values computed while it runs would give wrong
 results without an error, so it throws an `UnsupportedError` that says why.
 Native platforms and the public API do not change.
 
-## Apply exactly these fifteen files
+## Apply exactly these sixteen files
 
 | File | Fix | Change |
 | --- | --- | --- |
 | `lib/src/bindings/litert_ffi.dart` | 1 | new field `destroyEnvironmentPointer` |
 | `lib/src/compiled_model/compiled_model_native.dart` | 1 | new class `_EnvironmentUse`, `retain` in `_fromSource`, `release` in `_releaseNative` |
-| `lib/src/interpreter_pool.dart` | 2 | new class `_Slot`, new `dispose`, `initialize` stops when disposed |
+| `lib/src/interpreter_pool.dart` | 2 | new class `_Slot`, new `dispose`, `initialize` stops when disposed, the options are deleted |
+| `lib/src/native/backend_verification.dart` | 2 | `verifyCompiledModel` deletes its options |
 | `lib/src/native/isolate_interpreter.dart` | 2 | `close` waits for the isolate to end |
 | `test/native/interpreter_pool_dispose_test.dart` | 2 | new file |
 | `test/native/isolate_interpreter_test.dart` | 2 | two new tests |
@@ -72,9 +78,10 @@ They come from these commits after `4b4c768`:
 1. "CompiledModel: destroy the LiteRT environment when its isolate ends"
 2. "InterpreterPool: free idle interpreters before dispose returns"
 3. "Test what InterpreterPool.dispose releases, and when"
-4. "LiteRtInterpreter on the web: run models with a dynamic dimension at their
+4. "InterpreterPool: delete the interpreter options"
+5. "LiteRtInterpreter on the web: run models with a dynamic dimension at their
    default size"
-5. "Test models with a dynamic dimension on the web"
+6. "Test models with a dynamic dimension on the web"
 
 Paths are relative to the package root. The patch, from a clone of this branch:
 
@@ -97,7 +104,7 @@ The version stays 4.6.0. Change nothing else.
 
 ## Check before sending it for review
 
-1. The new diff touches only the fifteen files above.
+1. The new diff touches only the sixteen files above.
 2. `dart format` changes nothing and analysis of `lib` and `test` is clean.
 3. The package's existing tests pass, and so do these test files:
    `flutter test test/native/interpreter_pool_dispose_test.dart
@@ -117,6 +124,7 @@ The version stays 4.6.0. Change nothing else.
     - Free idle interpreters before InterpreterPool.dispose() returns, and wait
       for a run in progress before freeing the others. A worker isolate that
       ended without awaiting dispose() lost at least the size of the model file.
+      The pool also deletes the options of each interpreter now.
     - Web: LiteRtInterpreter runs a model with a dynamic dimension, such as an
       open batch size, at its default size. It failed to load with "Invalid
       typed array length". A dynamic model that LiteRT.js would run with wrong
