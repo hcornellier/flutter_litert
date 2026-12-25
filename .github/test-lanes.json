@@ -309,19 +309,20 @@
       "auto": true,
       "mirrors": "flutter-ci.yml:build-windows",
       "runner": "windows-2022",
-      "timeout": 45,
+      "timeout": 110,
       "setup": {"flutter": true, "pub_get": ["."]},
       "cwd": "example",
       "files": [
         "example/integration_test/compiled_model_test.dart",
         "example/integration_test/interpreter_coexistence_test.dart",
         "example/integration_test/interpreter_error_reporter_test.dart",
-        "example/integration_test/environment_release_test.dart"
+        {"path": "example/integration_test/environment_release_test.dart", "minutes": 4}
       ],
       "command": ["flutter", "test", "{file}", "-d", "windows", "--timeout", "600s", "--file-reporter", "json:{report}"],
       "run_timeout": 20,
+      "first_run_timeout": 40,
       "fixed_minutes": 3,
-      "build_minutes": 6,
+      "build_minutes": 20,
       "iteration_minutes": 0,
       "run_minutes": 0.3
     },
