@@ -38,6 +38,15 @@ API and the `CompiledModel` (LiteRT Next) API, fixing
   accelerator, and could crash the app when two isolates ran models at the same
   time. PCs with a GPU, and requests for `{gpu}` alone, are unchanged.
 
+### Fixed
+
+* An isolate that ran a `CompiledModel` now gives its LiteRT environment back
+  when it ends. The environment owns the GPU device, and nothing destroyed it:
+  an app that ran models in short-lived isolates lost memory each time (about
+  180 MB per isolate on Windows) until `LiteRtLockTensorBuffer` or
+  `LiteRtCreateCompiledModel` failed. Close every model before its isolate
+  ends: one that is still open keeps its environment.
+
 ## 4.5.0
 
 Adds the rest of the model loading core (version 3.3) for packages built on

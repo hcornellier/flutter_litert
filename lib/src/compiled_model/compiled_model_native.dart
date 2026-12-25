@@ -777,8 +777,8 @@ class CompiledModel {
   /// separate from OpenCL on Android (see
   /// [usesDedicatedAndroidOpenGlEnvironment]); the Android NPU environment
   /// supplies the vendor compiler/dispatch paths; and the Apple NPU environment
-  /// has deterministic Core ML-before-XNNPACK ordering. They intentionally live
-  /// for the isolate's lifetime.
+  /// has deterministic Core ML-before-XNNPACK ordering. They live for the
+  /// isolate's lifetime: [_EnvironmentUse] destroys them when it ends.
   static Pointer<Void>? _sharedEnvironment;
   static Pointer<Void>? _sharedAndroidOpenGlEnvironment;
   static Pointer<Void>? _sharedAndroidNpuEnvironment;
@@ -960,6 +960,7 @@ class CompiledModel {
         gpuBackend: gpuBackend,
       );
       environment = resolved.environment;
+      _EnvironmentUse.retain(rt, environment);
       if (resolved.accelerators.length != effectiveAccelerators.length) {
         effectiveAccelerators = resolved.accelerators;
         acceleratorMask = _acceleratorMask(effectiveAccelerators);
@@ -2541,6 +2542,40 @@ Pointer<Void> _createBufferFromRequirements(
   }
 }
 
+/// Destroys an isolate's shared environment when that isolate ends.
+///
+/// An environment owns the GPU device and its memory (hundreds of megabytes on
+/// Windows). Nothing else can free it once its isolate is gone, so an app that
+/// runs models in short-lived isolates would lose that memory every time.
+///
+/// Models must be destroyed before their environment. The finalizer is
+/// therefore armed only while no model of the isolate uses the environment: an
+/// isolate that ends with a model still open leaks it, as it leaks the model.
+final class _EnvironmentUse implements Finalizable {
+  _EnvironmentUse._(this._finalizer);
+
+  // Keyed by environment address. Static, so the entries stay reachable and
+  // their finalizers run only at isolate shutdown.
+  static final Map<int, _EnvironmentUse> _uses = {};
+
+  final NativeFinalizer _finalizer;
+  int _models = 0;
+
+  static void retain(LiteRtBindings rt, Pointer<Void> environment) {
+    final use = _uses[environment.address] ??= _EnvironmentUse._(
+      NativeFinalizer(rt.destroyEnvironmentPointer),
+    );
+    if (use._models++ == 0) use._finalizer.detach(use);
+  }
+
+  static void release(Pointer<Void> environment) {
+    final use = _uses[environment.address]!;
+    if (--use._models == 0) {
+      use._finalizer.attach(use, environment, detach: use);
+    }
+  }
+}
+
 void _releaseNative(
   LiteRtBindings rt, {
   Pointer<Pointer<Void>>? inputBuffers,
@@ -2590,14 +2625,9 @@ void _releaseNative(
     rt.destroyOptions(options);
   }
   // Environments are per-isolate shared singletons reused across CompiledModels,
-  // so they intentionally live for the isolate's lifetime.
-  if (environment != null &&
-      environment != nullptr &&
-      environment != CompiledModel._sharedEnvironment &&
-      environment != CompiledModel._sharedAndroidOpenGlEnvironment &&
-      environment != CompiledModel._sharedAndroidNpuEnvironment &&
-      environment != CompiledModel._sharedAppleNpuEnvironment) {
-    rt.destroyEnvironment(environment);
+  // so closing a model only gives up its use of one.
+  if (environment != null && environment != nullptr) {
+    _EnvironmentUse.release(environment);
   }
   if (gpuOptionsIdentifier != null && gpuOptionsIdentifier != nullptr) {
     malloc.free(gpuOptionsIdentifier);
