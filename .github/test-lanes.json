@@ -255,7 +255,8 @@
         "example/integration_test/interpreter_error_reporter_test.dart",
         "example/integration_test/metal_delegate_test.dart",
         "example/integration_test/xnnpack_delegate_test.dart",
-        "example/integration_test/coreml_delegate_test.dart"
+        "example/integration_test/coreml_delegate_test.dart",
+        "example/integration_test/environment_release_test.dart"
       ],
       "command": ["flutter", "test", "{file}", "-d", "macos", "--timeout", "600s", "--file-reporter", "json:{report}"],
       "run_timeout": 20,
@@ -274,7 +275,8 @@
       "files": [
         "example/integration_test/compiled_model_test.dart",
         "example/integration_test/interpreter_coexistence_test.dart",
-        "example/integration_test/interpreter_error_reporter_test.dart"
+        "example/integration_test/interpreter_error_reporter_test.dart",
+        "example/integration_test/environment_release_test.dart"
       ],
       "command": ["xvfb-run", "-a", "flutter", "test", "{file}", "-d", "linux", "--timeout", "600s", "--file-reporter", "json:{report}"],
       "run_timeout": 20,
@@ -293,7 +295,8 @@
       "files": [
         "example/integration_test/compiled_model_test.dart",
         "example/integration_test/interpreter_coexistence_test.dart",
-        "example/integration_test/interpreter_error_reporter_test.dart"
+        "example/integration_test/interpreter_error_reporter_test.dart",
+        "example/integration_test/environment_release_test.dart"
       ],
       "command": ["xvfb-run", "-a", "flutter", "test", "{file}", "-d", "linux", "--timeout", "600s", "--file-reporter", "json:{report}"],
       "run_timeout": 20,
@@ -312,7 +315,8 @@
       "files": [
         "example/integration_test/compiled_model_test.dart",
         "example/integration_test/interpreter_coexistence_test.dart",
-        "example/integration_test/interpreter_error_reporter_test.dart"
+        "example/integration_test/interpreter_error_reporter_test.dart",
+        "example/integration_test/environment_release_test.dart"
       ],
       "command": ["flutter", "test", "{file}", "-d", "windows", "--timeout", "600s", "--file-reporter", "json:{report}"],
       "run_timeout": 20,
@@ -417,7 +421,8 @@
       "files": [
         "example/integration_test/compiled_model_test.dart",
         "example/integration_test/interpreter_coexistence_test.dart",
-        "example/integration_test/interpreter_error_reporter_test.dart"
+        "example/integration_test/interpreter_error_reporter_test.dart",
+        "example/integration_test/environment_release_test.dart"
       ],
       "command": ["bash", "../scripts/android_flutter_test.sh", "{file}", "--timeout", "600s", "--file-reporter", "json:{report}"],
       "run_timeout": 30,
@@ -510,7 +515,8 @@
         "example/integration_test/compiled_model_test.dart",
         "example/integration_test/ios_compiled_model_npu_test.dart",
         "example/integration_test/interpreter_delegate_fallback_test.dart",
-        "example/integration_test/interpreter_coexistence_test.dart"
+        "example/integration_test/interpreter_coexistence_test.dart",
+        "example/integration_test/environment_release_test.dart"
       ],
       "command": ["flutter", "test", "{file}", "-d", "$SIMULATOR_UDID", "--timeout", "600s", "--file-reporter", "json:{report}"],
       "after_run": [["cat", "$RUNNER_TEMP/ios-launch-gate.log"]],

@@ -190,6 +190,10 @@ jobs:
         working-directory: example
         run: flutter test integration_test/interpreter_coexistence_test.dart -d macos --timeout 600s
 
+      - name: Run environment release tests (macOS desktop)
+        working-directory: example
+        run: flutter test integration_test/environment_release_test.dart -d macos --timeout 600s
+
       # InterpreterOptions.errorReporter goes through the prebuilt helper
       # library (Resources/libtflite_custom_ops.dylib) the app bundles, so
       # only a built app can run it.
@@ -312,6 +316,10 @@ jobs:
         working-directory: example
         run: xvfb-run -a flutter test integration_test/interpreter_coexistence_test.dart -d linux --timeout 600s
 
+      - name: Run environment release tests (Linux desktop)
+        working-directory: example
+        run: xvfb-run -a flutter test integration_test/environment_release_test.dart -d linux --timeout 600s
+
       # InterpreterOptions.errorReporter goes through the native helper
       # library (tflite_custom_ops) the app bundles, so only a built app can
       # run it.
@@ -366,6 +374,10 @@ jobs:
       - name: Run Interpreter/CompiledModel coexistence tests (Linux ARM64 desktop)
         working-directory: example
         run: xvfb-run -a flutter test integration_test/interpreter_coexistence_test.dart -d linux --timeout 600s
+
+      - name: Run environment release tests (Linux ARM64 desktop)
+        working-directory: example
+        run: xvfb-run -a flutter test integration_test/environment_release_test.dart -d linux --timeout 600s
 
       - name: Run Interpreter error reporter tests (Linux ARM64 desktop)
         working-directory: example
@@ -476,6 +488,10 @@ jobs:
       - name: Run Interpreter/CompiledModel coexistence tests (Windows desktop)
         working-directory: example
         run: flutter test integration_test/interpreter_coexistence_test.dart -d windows --timeout 600s
+
+      - name: Run environment release tests (Windows desktop)
+        working-directory: example
+        run: flutter test integration_test/environment_release_test.dart -d windows --timeout 600s
 
       - name: Run Interpreter error reporter tests (Windows desktop)
         working-directory: example
@@ -773,6 +789,7 @@ jobs:
             bash ../scripts/android_flutter_test.sh integration_test/compiled_model_test.dart --timeout 600s
             bash ../scripts/android_flutter_test.sh integration_test/interpreter_coexistence_test.dart --timeout 600s
             bash ../scripts/android_flutter_test.sh integration_test/interpreter_error_reporter_test.dart --timeout 600s
+            bash ../scripts/android_flutter_test.sh integration_test/environment_release_test.dart --timeout 600s
 
       # Kept when the job did not pass or a launch had to be tried again: the
       # device log shows what the emulator did while flutter test was silent.
