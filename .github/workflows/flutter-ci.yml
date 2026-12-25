@@ -422,6 +422,8 @@ jobs:
           test/native/xnnpack_weights_cache_test.dart
           test/native/interpreter_error_reporter_test.dart
           test/native/interpreter_custom_allocation_test.dart
+          test/native/interpreter_pool_dispose_test.dart
+          test/native/isolate_interpreter_test.dart
 
       # The camera-frame family is pure Dart (no native library, no dart:io),
       # so unlike the rest of test/ it can run on Windows. These cover the
