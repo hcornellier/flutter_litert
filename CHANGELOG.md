@@ -46,6 +46,19 @@ API and the `CompiledModel` (LiteRT Next) API, fixing
   180 MB per isolate on Windows) until `LiteRtLockTensorBuffer` or
   `LiteRtCreateCompiledModel` failed. Close every model before its isolate
   ends: one that is still open keeps its environment.
+* `InterpreterPool.dispose()` now frees idle interpreters before it returns. An
+  app that did not await it before a worker isolate ended lost memory each time,
+  on every platform: at least the size of the model file, and up to the whole
+  interpreter.
+* Disposing an `InterpreterPool` that is in use is now safe: an interpreter is
+  freed when the call using it ends, and a call still waiting for its turn
+  throws a `StateError`. `IsolateInterpreter.close()` completes once the native
+  run in progress has ended.
+* Disposing an `InterpreterPool` while `initialize()` is still running is now
+  safe too: `initialize()` throws a `StateError` and everything it built is
+  freed. Before, the pool came back to life after `dispose()`, and with a
+  delegate the app crashed, because the delegate was freed while an interpreter
+  was being created with it.
 
 ## 4.5.0
 
