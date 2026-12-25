@@ -60,6 +60,13 @@ API and the `CompiledModel` (LiteRT Next) API, fixing
   freed. Before, the pool came back to life after `dispose()`, and with a
   delegate the app crashed, because the delegate was freed while an interpreter
   was being created with it.
+* On the web, `LiteRtInterpreter` now loads and runs a model whose converter
+  left a dimension open, such as the batch size. It used to fail with
+  `Invalid typed array length` while loading. The model runs at its default
+  size, as with the native `Interpreter` before a resize. A dynamic model
+  where a size may depend on values computed while it runs, which LiteRT.js
+  would run with wrong results, now throws an `UnsupportedError` that says so.
+  Models with fixed shapes are unchanged.
 
 ## 4.5.0
 
