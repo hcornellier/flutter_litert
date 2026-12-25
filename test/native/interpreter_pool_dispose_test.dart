@@ -2,10 +2,12 @@
 library;
 
 import 'dart:async';
+import 'dart:ffi';
 import 'dart:io';
 import 'dart:isolate';
 import 'dart:typed_data';
 
+import 'package:ffi/ffi.dart';
 import 'package:flutter_litert/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -30,18 +32,30 @@ Future<InterpreterPool> _createPool({
   bool useIsolateInterpreter = true,
   PerformanceConfig performanceConfig = PerformanceConfig.disabled,
   List<Delegate?>? delegates,
+  List<InterpreterOptions>? options,
 }) async {
   final pool = InterpreterPool(poolSize: poolSize);
   await pool.initialize(
-    (options, delegate) async {
+    (slotOptions, delegate) async {
       delegates?.add(delegate);
-      return Interpreter.fromBuffer(_modelBytes, options: options)
+      options?.add(slotOptions);
+      return Interpreter.fromBuffer(_modelBytes, options: slotOptions)
         ..allocateTensors();
     },
     performanceConfig: performanceConfig,
     useIsolateInterpreter: useIsolateInterpreter,
   );
   return pool;
+}
+
+/// Deleted options refuse every change.
+bool _isDeleted(InterpreterOptions options) {
+  try {
+    options.threads = 1;
+    return false;
+  } on StateError {
+    return true;
+  }
 }
 
 /// Completes when the other isolate has started the next run.
@@ -63,6 +77,7 @@ class _HeldFactory {
   final int holdAt;
   final started = Completer<void>();
   final resume = Completer<void>();
+  final options = <InterpreterOptions>[];
   final delegates = <XNNPackDelegate>[];
   final interpreters = <Interpreter>[];
 
@@ -70,6 +85,7 @@ class _HeldFactory {
     InterpreterOptions options,
     Delegate? delegate,
   ) async {
+    this.options.add(options);
     if (delegate != null) delegates.add(delegate as XNNPackDelegate);
     if (interpreters.length + 1 == holdAt) {
       started.complete();
@@ -189,16 +205,67 @@ Future<bool> _runAndKillWorker() async {
   return released;
 }
 
+/// The result of `mallinfo2()`, ten counters of type size_t.
+final class _MallInfo2 extends Struct {
+  @Array(10)
+  external Array<Size> counters;
+}
+
+/// Bytes in the C heap that are allocated and not yet freed.
+///
+/// Unlike the resident memory of the process, this does not count freed memory
+/// that the allocator keeps for later.
+int _liveHeapBytes() {
+  final process = DynamicLibrary.process;
+  if (Platform.isLinux) {
+    final info = process()
+        .lookupFunction<_MallInfo2 Function(), _MallInfo2 Function()>(
+          'mallinfo2',
+        )();
+    // uordblks, in use in the arenas, and hblkhd, in blocks of their own.
+    return info.counters[7] + info.counters[4];
+  }
+  final summary = calloc<Uint64>(5);
+  try {
+    if (Platform.isMacOS) {
+      // malloc_statistics_t of all zones, size_in_use comes second.
+      process().lookupFunction<
+        Void Function(Pointer<Void>, Pointer<Uint64>),
+        void Function(Pointer<Void>, Pointer<Uint64>)
+      >('malloc_zone_statistics')(nullptr, summary);
+      return summary[1];
+    }
+    // HEAP_SUMMARY: its size in bytes, then cbAllocated as the second field.
+    final kernel32 = DynamicLibrary.open('kernel32.dll');
+    final heap = kernel32.lookupFunction<IntPtr Function(), int Function()>(
+      'GetProcessHeap',
+    )();
+    summary.cast<Uint32>().value = 5 * sizeOf<Uint64>();
+    final succeeded = kernel32
+        .lookupFunction<
+          Int32 Function(IntPtr, Uint32, Pointer<Uint64>),
+          int Function(int, int, Pointer<Uint64>)
+        >('HeapSummary')(heap, 0, summary);
+    if (succeeded == 0) fail('HeapSummary failed');
+    return summary[1];
+  } finally {
+    calloc.free(summary);
+  }
+}
+
 void main() {
   for (final poolSize in [1, 3]) {
     test('an idle pool of $poolSize is released without an await', () async {
-      final pool = await _createPool(poolSize: poolSize);
+      final options = <InterpreterOptions>[];
+      final pool = await _createPool(poolSize: poolSize, options: options);
       final interpreters = pool.interpreters;
       expect(interpreters, hasLength(poolSize));
+      expect(options.map(_isDeleted), List.filled(poolSize, false));
 
       final disposed = pool.dispose();
 
       expect(interpreters.map((i) => i.isDeleted), everyElement(isTrue));
+      expect(options.map(_isDeleted), List.filled(poolSize, true));
       expect(pool.isInitialized, isFalse);
       expect(pool.interpreters, isEmpty);
       await disposed;
@@ -211,25 +278,77 @@ void main() {
     for (var i = 0; i < warmUp; i++) {
       await _runAndKillWorker();
     }
-    final before = ProcessInfo.currentRss;
+    final before = _liveHeapBytes();
 
     final released = <bool>[
       for (var i = 0; i < rounds; i++) await _runAndKillWorker(),
     ];
 
-    final grownMb = (ProcessInfo.currentRss - before) / (1024 * 1024);
+    final grownMb = (_liveHeapBytes() - before) / (1024 * 1024);
     printOnFailure('grown by ${grownMb.toStringAsFixed(1)} MB');
     expect(released, everyElement(isTrue));
-    // Two model copies of 16 MB per round make 512 MB when both leak.
-    expect(grownMb, lessThan(128));
+    // Two model copies of 16 MB per round make 512 MB when both leak. Without a
+    // leak the live heap of the test process still moves by up to 5 MB.
+    expect(grownMb, lessThan(16));
   }, timeout: const Timeout(Duration(minutes: 3)));
+
+  test('dispose deletes the options, custom ops included', () async {
+    final options = <InterpreterOptions>[];
+    final registration = calloc<Uint8>(256);
+    addTearDown(() => calloc.free(registration));
+
+    for (var i = 0; i < 20; i++) {
+      final pool = InterpreterPool(poolSize: 10);
+      await pool.initialize(
+        (slotOptions, _) async {
+          options.add(slotOptions);
+          return Interpreter.fromBuffer(
+            _modelBytes,
+            options: slotOptions
+              ..addCustomOp(name: 'TestOp', registration: registration),
+          );
+        },
+        performanceConfig: PerformanceConfig.disabled,
+        useIsolateInterpreter: false,
+      );
+      await pool.dispose();
+    }
+
+    // Counted, not weighed: the live heap of the test process moves by up to
+    // 5 MB for other reasons.
+    expect(options, hasLength(200));
+    expect(options.where((o) => !_isDeleted(o)), isEmpty);
+  });
+
+  test('a factory may delete its options itself', () async {
+    final delegates = <Delegate?>[];
+    final pool = InterpreterPool(poolSize: 2);
+    await pool.initialize((options, delegate) async {
+      delegates.add(delegate);
+      final interpreter = Interpreter.fromBuffer(_modelBytes, options: options)
+        ..allocateTensors();
+      options.delete();
+      return interpreter;
+    }, performanceConfig: const PerformanceConfig.xnnpack());
+    final interpreters = pool.interpreters;
+    await _runOnce(pool);
+
+    await pool.dispose();
+
+    expect(interpreters.map((i) => i.isDeleted), everyElement(isTrue));
+    for (final delegate in delegates) {
+      expect(() => (delegate! as XNNPackDelegate).flags, throwsStateError);
+    }
+  });
 
   test('dispose waits for a callback that uses an interpreter', () async {
     final delegates = <Delegate?>[];
+    final options = <InterpreterOptions>[];
     final pool = await _createPool(
       useIsolateInterpreter: false,
       performanceConfig: const PerformanceConfig.xnnpack(),
       delegates: delegates,
+      options: options,
     );
     final interpreter = pool.interpreters.single;
     final delegate = delegates.single! as XNNPackDelegate;
@@ -250,12 +369,14 @@ void main() {
 
     expect(disposeEnded, isFalse);
     expect(interpreter.isDeleted, isFalse);
+    expect(_isDeleted(options.single), isFalse);
     expect(() => delegate.flags, returnsNormally);
 
     resume.complete();
     expect(await call, 'ran');
     await disposed;
     expect(interpreter.isDeleted, isTrue);
+    expect(_isDeleted(options.single), isTrue);
     expect(() => delegate.flags, throwsStateError);
   });
 
@@ -426,12 +547,14 @@ void main() {
 
   test('a failed initialize releases its delegates and interpreters', () async {
     final delegates = <Delegate?>[];
+    final allOptions = <InterpreterOptions>[];
     final built = <Interpreter>[];
     final pool = InterpreterPool(poolSize: 3);
 
     await expectLater(
       pool.initialize((options, delegate) async {
         delegates.add(delegate);
+        allOptions.add(options);
         if (built.length == 2) throw const FormatException('slot failed');
         final interpreter = Interpreter.fromBuffer(
           _modelBytes,
@@ -445,6 +568,7 @@ void main() {
 
     expect(pool.isInitialized, isFalse);
     expect(built.map((i) => i.isDeleted), [true, true]);
+    expect(allOptions.map(_isDeleted), [true, true, true]);
     expect(delegates, hasLength(3));
     for (final delegate in delegates) {
       expect(() => (delegate! as XNNPackDelegate).flags, throwsStateError);
@@ -472,6 +596,9 @@ void main() {
         expect(disposeEnded, isFalse);
         expect(factory.delegates, hasLength(holdAt));
         expect(() => factory.delegates.last.flags, returnsNormally);
+        expect(factory.options.map(_isDeleted), [
+          for (var i = 1; i <= holdAt; i++) i < holdAt,
+        ]);
         expect(factory.interpreters.map((i) => i.isDeleted), [
           for (var i = 1; i < holdAt; i++) true,
         ]);
@@ -485,6 +612,7 @@ void main() {
           factory.interpreters.map((i) => i.isDeleted),
           everyElement(isTrue),
         );
+        expect(factory.options.map(_isDeleted), List.filled(holdAt, true));
         expect(factory.delegates, hasLength(holdAt));
         for (final delegate in factory.delegates) {
           expect(() => delegate.flags, throwsStateError);

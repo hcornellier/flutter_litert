@@ -49,7 +49,8 @@ API and the `CompiledModel` (LiteRT Next) API, fixing
 * `InterpreterPool.dispose()` now frees idle interpreters before it returns. An
   app that did not await it before a worker isolate ended lost memory each time,
   on every platform: at least the size of the model file, and up to the whole
-  interpreter.
+  interpreter. It now deletes the `InterpreterOptions` of each interpreter too,
+  and so does `verifyCompiledModel`; before, nothing did.
 * Disposing an `InterpreterPool` that is in use is now safe: an interpreter is
   freed when the call using it ends, and a call still waiting for its turn
   throws a `StateError`. `IsolateInterpreter.close()` completes once the native
