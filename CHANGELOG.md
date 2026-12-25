@@ -46,6 +46,27 @@ API and the `CompiledModel` (LiteRT Next) API, fixing
   180 MB per isolate on Windows) until `LiteRtLockTensorBuffer` or
   `LiteRtCreateCompiledModel` failed. Close every model before its isolate
   ends: one that is still open keeps its environment.
+* `InterpreterPool.dispose()` now frees idle interpreters before it returns. An
+  app that did not await it before a worker isolate ended lost memory each time,
+  on every platform: at least the size of the model file, and up to the whole
+  interpreter. It now deletes the `InterpreterOptions` of each interpreter too,
+  and so does `verifyCompiledModel`; before, nothing did.
+* Disposing an `InterpreterPool` that is in use is now safe: an interpreter is
+  freed when the call using it ends, and a call still waiting for its turn
+  throws a `StateError`. `IsolateInterpreter.close()` completes once the native
+  run in progress has ended.
+* Disposing an `InterpreterPool` while `initialize()` is still running is now
+  safe too: `initialize()` throws a `StateError` and everything it built is
+  freed. Before, the pool came back to life after `dispose()`, and with a
+  delegate the app crashed, because the delegate was freed while an interpreter
+  was being created with it.
+* On the web, `LiteRtInterpreter` now loads and runs a model whose converter
+  left a dimension open, such as the batch size. It used to fail with
+  `Invalid typed array length` while loading. The model runs at its default
+  size, as with the native `Interpreter` before a resize. A dynamic model
+  where a size may depend on values computed while it runs, which LiteRT.js
+  would run with wrong results, now throws an `UnsupportedError` that says so.
+  Models with fixed shapes are unchanged.
 
 ## 4.5.0
 
