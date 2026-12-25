@@ -89,8 +89,9 @@ fails, stop and report which one. Do not rewrite a fix by hand.
 - `APPLY_ENVIRONMENT_FIX.md` (this file).
 - `example/integration_test/environment_release_test.dart`. Files under
   `example/` are GitHub-only and land with PR #56.
-- `.github/workflows/flutter-ci.yml`. It adds the two web tests to the browser
-  test job. Files under `.github/` are GitHub-only too.
+- `.github/workflows/flutter-ci.yml` and `.github/test-lanes.json`. They add the
+  two web tests to the browser test job and to its list of test files. Files
+  under `.github/` are GitHub-only too.
 
 The version stays 4.6.0. Change nothing else.
 

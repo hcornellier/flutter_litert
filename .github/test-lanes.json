@@ -201,6 +201,8 @@
       "files": [
         "test/compiled_model_web_test.dart",
         "test/litertjs_multi_input_web_test.dart",
+        "test/litertjs_dynamic_shape_web_test.dart",
+        "test/default_shapes_test.dart",
         "test/web_detector_utils_web_test.dart",
         "test/litert_web_loader_test.dart",
         "test/litert_web_loader_retry_web_test.dart",
