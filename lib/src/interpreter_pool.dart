@@ -12,8 +12,8 @@ import 'round_robin_pool.dart';
 /// Factory function to create and configure an [Interpreter] for one pool slot.
 ///
 /// Receives [InterpreterOptions] (with delegate pre-embedded) and the raw
-/// [Delegate] (nullable, for informational use). The pool handles delegate
-/// cleanup and [IsolateInterpreter] creation internally.
+/// [Delegate] (nullable, for informational use). The pool deletes both once the
+/// interpreter is closed, and creates the [IsolateInterpreter] itself.
 typedef InterpreterCreator =
     Future<Interpreter> Function(
       InterpreterOptions options,
@@ -113,19 +113,15 @@ class InterpreterPool {
         final (options, delegate) = InterpreterFactory.create(
           performanceConfig,
         );
-        final slot = _Slot(delegate);
+        final slot = _Slot(options, delegate);
         slots.add(slot);
         _slots.add(slot);
-        await slot.build(
-          factory,
-          options,
-          useIsolateInterpreter: useIsolateInterpreter,
-        );
+        await slot.build(factory, useIsolateInterpreter: useIsolateInterpreter);
         checkNotDisposed();
       }
     } catch (_) {
       // Releases whatever each slot holds, including the failing slot's
-      // delegate (created before its interpreter).
+      // options and delegate (created before its interpreter).
       _slots.removeWhere(slots.contains);
       await _release(slots);
       rethrow;
@@ -186,8 +182,9 @@ class InterpreterPool {
 
 /// One interpreter of the pool with everything that belongs to it.
 class _Slot {
-  _Slot(this.delegate);
+  _Slot(this.options, this.delegate);
 
+  final InterpreterOptions options;
   final Delegate? delegate;
   Interpreter? interpreter;
   IsolateInterpreter? isolate;
@@ -201,8 +198,7 @@ class _Slot {
 
   /// Creates the interpreter and its isolate, or stops early when released.
   Future<void> build(
-    InterpreterCreator factory,
-    InterpreterOptions options, {
+    InterpreterCreator factory, {
     required bool useIsolateInterpreter,
   }) => _hold(() async {
     final built = interpreter = await factory(options, delegate);
@@ -252,7 +248,18 @@ class _Slot {
     final isolateClosed = isolate?.close();
     // The factory's caller may have closed its interpreter already.
     if (interpreter?.isDeleted == false) interpreter!.close();
+    _deleteOptions();
     delegate?.delete();
     await isolateClosed;
+  }
+
+  /// Only once the interpreter is closed: it uses the names of the custom ops
+  /// that the factory added to the options, and those are freed with them.
+  void _deleteOptions() {
+    try {
+      options.delete();
+    } on StateError {
+      // The factory has already deleted them.
+    }
   }
 }
